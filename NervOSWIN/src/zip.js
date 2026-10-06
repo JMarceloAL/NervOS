@@ -9,8 +9,8 @@ const crc32 = (crc, buf) => { crc = ~crc; for (let i = 0; i < buf.length; i++) c
 const extraUnicode = nome => { const e = Buffer.alloc(9); e.writeUInt16LE(0x7075, 0); e.writeUInt16LE(5 + nome.length, 2); e.writeUInt8(1, 4); e.writeInt32LE(crc32(0, nome), 5); return Buffer.concat([e, nome]); };
 const dosData = d => ({ hora: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), data: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate() });
 
-// percorre a pasta: arquivos e pastas vazias (sem seguir atalhos/links)
-const listar = (raiz) => {
+// percorre a pasta: arquivos e pastas vazias (sem seguir atalhos/links). pular(pasta) = true deixa a pasta de fora
+const listar = (raiz, pular) => {
   const itens = [];
   let total = 0;
   const andar = (dir, rel) => {
@@ -20,7 +20,7 @@ const listar = (raiz) => {
     for (const n of nomes) {
       const f = path.join(dir, n.name), r = rel ? `${rel}/${n.name}` : n.name;
       if (n.isSymbolicLink()) continue;
-      if (n.isDirectory()) andar(f, r);
+      if (n.isDirectory()) { if (!pular || !pular(f)) andar(f, r); }
       else if (n.isFile()) { try { const s = fs.statSync(f); itens.push({ rel: r, caminho: f, tam: s.size, mtime: s.mtime }); total += s.size; } catch { } }
     }
   };
@@ -28,9 +28,9 @@ const listar = (raiz) => {
   return { itens, total };
 };
 
-// escreve o zip em "saida" (stream); retorna uma Promise
-const zipar = async (raiz, saida) => {
-  const { itens, total } = listar(raiz);
+// escreve o zip em "saida" (stream); retorna uma Promise. pular: pastas que ficam fora do zip
+const zipar = async (raiz, saida, pular) => {
+  const { itens, total } = listar(raiz, pular);
   if (total > LIMITE) throw Object.assign(new Error('Pasta grande demais para baixar como .zip (máximo 4 GB)'), { status: 400 });
   if (itens.length > 65000) throw Object.assign(new Error('Pasta com arquivos demais para um .zip (máximo 65.000)'), { status: 400 });
   let offset = 0, fechada = false;

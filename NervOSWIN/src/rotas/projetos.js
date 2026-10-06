@@ -6,7 +6,7 @@ const apps = require('../apps');
 const { docker, puxarImagem, traduzirErro, dockerPath } = require('../docker');
 const { criarStore } = require('../store');
 const { exigir, podeApp } = require('../auth');
-const { rota, erro, seguro, ehRaiz } = require('../util');
+const { rota, erro, seguro, ehRaiz, protegido, contemProtegida, semProtegida } = require('../util');
 
 const store = criarStore(config.ARQ_PROJETOS, []);
 const NOME = /^[a-z0-9-]+$/;
@@ -29,12 +29,13 @@ router.get('/projetos', exigir('projetos.ver'), rota((req, res) => {
 router.get('/apps', exigir('projetos.gerenciar'), rota((req, res) => {
   const raizes = req.user.pastas;
   if (!req.query.p) return res.json({ caminho: '', pai: null, itens: raizes.map(r => ({ name: r, path: r, isDirectory: true, isExecutable: false })) });
-  const dir = seguro(req.query.p, raizes);
+  const dir = seguro(req.query.p, req.user);
   if (!fs.existsSync(dir)) throw erro(404, 'Pasta não encontrada');
   const ignorar = new Set(['node_modules', '$recycle.bin', 'system volume information']);
-  const itens = [];
+  const itens = [], esconder = contemProtegida(dir, req.user);
   for (const i of fs.readdirSync(dir, { withFileTypes: true })) {
     if (i.name.startsWith('.') || ignorar.has(i.name.toLowerCase())) continue;
+    if (esconder && protegido(path.join(dir, i.name), req.user)) continue;   // pasta do NervOS: so o Administrador
     try { if (i.isDirectory()) fs.readdirSync(path.join(dir, i.name)); } catch { continue; }   // pula pastas sem acesso
     itens.push({ name: i.name, path: path.join(dir, i.name), isDirectory: i.isDirectory(), isExecutable: !i.isDirectory() && ['.exe', '.js'].includes(path.extname(i.name).toLowerCase()) });
   }
@@ -47,7 +48,7 @@ router.post('/projetos', exigir('projetos.gerenciar'), rota(async (req, res) => 
   const { nome, pasta, node = '20', comando = 'node server.js', externo } = req.body;
   if (!NOME.test(nome || '')) throw erro(400, 'Nome: minúsculas, números e hífen');
   const porta = validarPorta(req.body.porta);
-  const dir = seguro(pasta, req.user.pastas);
+  const dir = semProtegida(seguro(pasta, req.user), req.user);   // o container nao pode montar a pasta do NervOS
   if (!externo) {
     try {
       await puxarImagem(`node:${node}`);
@@ -72,8 +73,8 @@ router.post('/projetos/auto', exigir('projetos.gerenciar'), rota((req, res) => {
   if (!NOME.test(limpo)) throw erro(400, 'Nome inválido. Use apenas letras minúsculas, números e hífen.');
   if (store.ler().some(p => p.nome === limpo)) throw erro(409, `Já existe um projeto "${limpo}". Escolha outro nome ou edite o existente.`);
   const porta = validarPorta(req.body.porta || 3000);
-  const appPath = seguro(pasta, req.user.pastas);
-  const escolhido = (arquivo || executavel) ? seguro(arquivo || executavel, req.user.pastas) : null;
+  const appPath = seguro(pasta, req.user);
+  const escolhido = (arquivo || executavel) ? seguro(arquivo || executavel, req.user) : null;
   const serverJs = path.join(appPath, 'server.js');
   const item = { nome: limpo, pasta: appPath, porta, externo: true, tipo: 'local', comando: comando || 'node server.js', arquivo: escolhido || (fs.existsSync(serverJs) ? serverJs : null), autostart: true };
   apps.iniciar(limpo, cfgDe(item));   // valida e inicia antes de salvar
@@ -108,7 +109,7 @@ router.put('/projetos/:nome', exigir('projetos.gerenciar'), rota((req, res) => {
   const porta = validarPorta(req.body.porta ?? atual.porta);
   let { arquivo, pasta, comando } = atual;
   if (req.body.arquivo) {
-    arquivo = seguro(req.body.arquivo, req.user.pastas);
+    arquivo = seguro(req.body.arquivo, req.user);
     if (!fs.existsSync(arquivo)) throw erro(400, 'Arquivo não encontrado');
     pasta = path.dirname(arquivo);
     comando = /\.exe$/i.test(arquivo) ? `"${arquivo}"` : `node "${arquivo}"`;

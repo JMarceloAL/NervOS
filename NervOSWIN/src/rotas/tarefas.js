@@ -31,7 +31,7 @@ router.post('/tarefas', rota((req, res) => {
 router.put('/tarefas/:id', rota((req, res) => {
   const antes = tarefas.buscar(req.params.id);
   if (!visivel(req, antes)) throw erro(403, 'Seu perfil não tem acesso a essa tarefa');
-  const t = tarefas.editar(req.params.id, req.body, req.user);
+  const t = tarefas.editar(req.params.id, { ...antes, ...req.body }, req.user);   // campos nao enviados ficam como estao agora
   const soAtivou = antes.ativa !== t.ativa && antes.hora === t.hora && antes.acao === t.acao && antes.alvo.nome === t.alvo.nome && antes.dias.join() === t.dias.join();
   req.atividade('tarefas', soAtivou ? `${t.ativa ? 'ativou' : 'desativou'} a tarefa "${t.nome}"` : `editou a tarefa "${t.nome}"`);
   res.json(t);

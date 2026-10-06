@@ -104,7 +104,7 @@ const recriar = async (nome, aoProgredir, aoFase) => {
 const jobs = new Map();
 setInterval(() => { for (const [id, j] of jobs) if (j.fim && Date.now() - j.fim > 10 * 60 * 1000) jobs.delete(id); }, 60 * 1000).unref();
 const atualizar = (nome, aoTerminar) => {
-  if ([...jobs.values()].some(j => !j.fim && j.container === nome)) throw erro(409, `"${nome}" já está sendo atualizado`);
+  if (emAndamento(nome)) throw erro(409, `"${nome}" já está sendo atualizado`);
   const job = { id: crypto.randomBytes(6).toString('hex'), container: nome, fase: 'baixando', progresso: 0, erro: null, fim: null };
   jobs.set(job.id, job);
   recriar(nome, p => { job.progresso = p; }, f => { job.fase = f; job.progresso = 100; })
@@ -114,5 +114,6 @@ const atualizar = (nome, aoTerminar) => {
   return job;
 };
 const job = id => jobs.get(id);
+const emAndamento = nome => [...jobs.values()].some(j => !j.fim && j.container === nome);
 
-module.exports = { verificarImagem, verificarTodas, disponivel, atualizar, job, atualizavel, verificacoes };
+module.exports = { verificarImagem, verificarTodas, disponivel, atualizar, job, atualizavel, verificacoes, emAndamento };

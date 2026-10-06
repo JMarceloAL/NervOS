@@ -6,7 +6,7 @@ const { docker, puxarImagem, traduzirErro, dockerPath } = require('../docker');
 const { exigir } = require('../auth');
 const estados = require('../estados');
 const atividades = require('../atividades');
-const { rota, erro, seguro } = require('../util');
+const { rota, erro, seguro, semProtegida } = require('../util');
 
 const POR_PAGINA = 48, MAX_POR_PAGINA = 120;   // a tela pede o tamanho da pagina (colunas x 3 linhas)
 const NOME_CONTAINER = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
@@ -87,7 +87,7 @@ const montar = (a, body, user) => {
     const pasta = String((body.volumes || [])[i] || '').trim();
     const ro = v.somenteLeitura ? ':ro' : '';
     if (!pasta) return `${nome}_${i}:${v.container}${ro}`;   // volume do Docker (dados ficam mesmo removendo o container)
-    const p = seguro(pasta, user.pastas);
+    const p = semProtegida(seguro(pasta, user), user);   // montar D:\Server levaria a pasta do NervOS junto
     if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw erro(400, `Pasta não encontrada: ${p}`);
     return `${dockerPath(p)}:${v.container}${ro}`;
   });
@@ -122,6 +122,7 @@ router.post('/instalar', exigir('loja.instalar'), rota(async (req, res) => {
   // conflitos com containers que ja existem
   let lista;
   try { lista = await docker.listContainers({ all: true }); } catch (e) { throw traduzirErro(e); }
+  if ([...jobs.values()].some(j => !j.fim && j.container === nome)) throw erro(409, `"${nome}" já está sendo instalado`);   // outra pessoa pediu enquanto listava
   if (lista.some(c => c.Names.includes('/' + nome))) throw erro(409, `Já existe um container "${nome}". Escolha outro nome ou remova o antigo na aba Containers.`);
   for (const c of lista.filter(c => c.State === 'running')) {
     const p = c.Ports.find(p => p.PublicPort && usadas.has(`${p.PublicPort}/${p.Type}`));

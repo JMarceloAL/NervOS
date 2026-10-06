@@ -31,7 +31,7 @@ async function api(u, o = {}) {
     const r = await fetch(u, o);
     if (r.status === 401) { sair(false); throw 0; }
     const j = r.headers.get('content-type')?.includes('json') ? await r.json() : await r.text();
-    if (!r.ok) throw new Error(j.erro || 'Erro');
+    if (!r.ok) throw Object.assign(new Error(j.erro || 'Erro'), { status: r.status });
     return j;
 }
 
@@ -1426,20 +1426,23 @@ function apagar(f) {
 
 async function editar(f) {
     try {
-        const t = await api('/api/texto?p=' + encodeURIComponent(f));
+        const r = await api('/api/texto?p=' + encodeURIComponent(f));
         const ed = pode('arquivos.editar');
-        $('#m').innerHTML = `<div class=card><div class=mu>${esc(f)}</div><textarea id=ed spellcheck=false ${ed ? '' : 'readonly'}>${esc(t)}</textarea>${ed ? `<button class="btn p" onclick="salvar(${q(f)})">Salvar</button>` : ''}<button class=btn onclick="V.arquivos(AR)">Fechar</button></div>`;
+        ED_MODIFICADO = r.modificado;
+        $('#m').innerHTML = `<div class=card><div class=mu>${esc(f)}</div><textarea id=ed spellcheck=false ${ed ? '' : 'readonly'}>${esc(r.texto)}</textarea>${ed ? `<button class="btn p" onclick="salvar(${q(f)})">Salvar</button>` : ''}<button class=btn onclick="V.arquivos(AR)">Fechar</button></div>`;
     } catch (e) {
         if (e) alert(e.message);
     }
 }
 
-async function salvar(f) {
+let ED_MODIFICADO = null;   // data do arquivo quando foi aberto: o servidor avisa se alguem salvou depois
+async function salvar(f, forcar = false) {
     try {
-        await api('/api/texto?p=' + encodeURIComponent(f), { method: 'PUT', body: JSON.stringify({ conteudo: $('#ed').value }) });
+        await api('/api/texto?p=' + encodeURIComponent(f), { method: 'PUT', body: JSON.stringify({ conteudo: $('#ed').value, modificado: ED_MODIFICADO, forcar }) });
         V.arquivos(AR);
     } catch (e) {
-        if (e) alert(e.message);
+        if (e && e.status === 409) { if (confirm(e.message + '.\n\nSalvar mesmo assim e substituir as alterações da outra pessoa?\n(Cancelar mantém o editor aberto; copie seu texto antes de recarregar.)')) salvar(f, true); }
+        else if (e) alert(e.message);
     }
 }
 
@@ -1621,7 +1624,7 @@ function diasTarefa(l) { document.querySelectorAll('#confirm-modal .tf-dia').for
 
 async function alternarTarefa(id, ativa) {
     const t = TAREFAS.find(x => x.id === id); if (!t) return;
-    try { await api('/api/tarefas/' + id, { method: 'PUT', body: JSON.stringify({ ...t, ativa }) }); } catch (e) { if (e) alert(e.message); }
+    try { await api('/api/tarefas/' + id, { method: 'PUT', body: JSON.stringify({ ativa }) }); } catch (e) { if (e) alert(e.message); }   // so o interruptor: nao desfaz edicao de outra pessoa
     render();
 }
 async function executarTarefa(id, b) {

@@ -193,7 +193,8 @@ const adicionar = async (nome, url) => {
   const bib = { id, nome, url };
   const c = await atualizar(bib);   // so salva se baixar e tiver apps
   if (!c.apps.length) { cache.delete(id); fs.rmSync(arqCache(id), { force: true }); throw erro(400, 'Nenhum app compatível nessa biblioteca (só containers simples são suportados)'); }
-  store.atualizar(l => { l.push(bib); });
+  // confere de novo: outra pessoa pode ter importado a mesma enquanto baixava
+  store.atualizar(l => { if (l.some(b => b.id === id || b.url === url)) throw erro(409, 'Essa biblioteca acabou de ser importada por outra pessoa'); l.push(bib); });
   return { ...bib, total: c.apps.length, ignorados: c.ignorados };
 };
 

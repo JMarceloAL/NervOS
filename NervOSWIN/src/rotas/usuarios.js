@@ -19,6 +19,9 @@ const semHash = ({ hash, ...u }) => u;
 const garantirAdmin = d => {
   if (!d.usuarios.some(u => u.ativo && u.perfil === ADMIN)) throw erro(400, 'Precisa existir pelo menos um administrador ativo');
 };
+// so o Administrador cria, edita ou da o perfil Administrador: senao quem gerencia usuarios viraria admin
+// (e ganharia a pasta do NervOS, que e protegida)
+const soAdmin = (req, msg) => { if (!req.user.perfil || req.user.perfil.id !== ADMIN) throw erro(403, msg); };
 const validarPerfilDados = (body) => {
   const nome = String(body.nome || '').trim();
   if (nome.length < 2 || nome.length > 40) throw erro(400, 'Nome do perfil: de 2 a 40 caracteres');
@@ -136,6 +139,7 @@ router.post('/usuarios', rota((req, res) => {
   const usuario = String(req.body.usuario || '').trim().toLowerCase();
   if (!USUARIO.test(usuario)) throw erro(400, 'Usuário: 2 a 32 caracteres (letras minúsculas, números, ponto, hífen ou _)');
   auth.validarSenha(req.body.senha);
+  if (req.body.perfil === ADMIN) soAdmin(req, 'Só um Administrador pode criar outro administrador');
   const novo = store.atualizar(d => {
     if (d.usuarios.some(u => u.usuario === usuario)) throw erro(409, 'Esse usuário já existe');
     if (!d.perfis.some(p => p.id === req.body.perfil)) throw erro(400, 'Escolha um perfil válido');
@@ -154,6 +158,8 @@ router.put('/usuarios/:usuario', rota((req, res) => {
   const u = store.atualizar(d => {
     const u = d.usuarios.find(x => x.usuario === req.params.usuario);
     if (!u) throw erro(404, 'Usuário não encontrado');
+    if (u.perfil === ADMIN) soAdmin(req, 'Só um Administrador pode alterar a conta de um administrador');
+    if (perfil === ADMIN) soAdmin(req, 'Só um Administrador pode dar o perfil Administrador');
     if (perfil !== undefined) {
       if (!d.perfis.some(p => p.id === perfil)) throw erro(400, 'Escolha um perfil válido');
       u.perfil = perfil;
@@ -176,6 +182,7 @@ router.delete('/usuarios/:usuario', rota((req, res) => {
   store.atualizar(d => {
     const i = d.usuarios.findIndex(x => x.usuario === req.params.usuario);
     if (i < 0) throw erro(404, 'Usuário não encontrado');
+    if (d.usuarios[i].perfil === ADMIN) soAdmin(req, 'Só um Administrador pode excluir um administrador');
     d.usuarios.splice(i, 1);
     garantirAdmin(d);
   });

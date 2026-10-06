@@ -9,11 +9,17 @@ let ajustes = {};
 try { if (fs.existsSync(ARQ_AJUSTES)) ajustes = JSON.parse(fs.readFileSync(ARQ_AJUSTES, 'utf8').replace(/^\uFEFF/, '')); }
 catch (e) { console.error(`[NervOS] nervos.json inválido (${e.message}); usando os valores padrão`); }
 
-const portaValida = v => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 65535 ? Number(v) : null;
+// pasta do NervOS (dados, senhas, sessoes): so o perfil Administrador acessa pelo painel.
+// Se o NervOSWIN estiver dentro do repositorio (pasta com .git), protege o repositorio inteiro.
+const REPO = path.dirname(RAIZ);
+const realOu = p => { try { return fs.realpathSync.native(p); } catch { return p; } };
+const PROTEGIDAS = [...new Set([fs.existsSync(path.join(REPO, '.git')) ? REPO : RAIZ].flatMap(p => [path.resolve(p), realOu(p)]))];
+
+const portaValida =v => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 65535 ? Number(v) : null;
 const PORTA_RESERVA = portaValida(process.env.PORT) || 8080;   // usada se a porta do painel estiver ocupada
 
 module.exports = {
-  RAIZ,
+  RAIZ, PROTEGIDAS,
   PUBLIC: path.join(RAIZ, 'public'),
   PORT: portaValida(ajustes.porta) || PORTA_RESERVA,
   PORTA_ORIGEM: portaValida(ajustes.porta) ? 'painel' : portaValida(process.env.PORT) ? 'variável PORT' : 'padrão',

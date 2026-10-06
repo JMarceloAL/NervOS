@@ -75,7 +75,16 @@ Permissão: "Atualizar containers".
     Mudar um perfil vale na hora para todos os usuários dele.
   - **Usuários**: cada usuário tem um perfil. Dá para trocar a senha, mudar o perfil ou desativar.
 - O perfil **Administrador** é fixo (sempre tem tudo) e o painel não deixa ficar sem
-  nenhum administrador ativo.
+  nenhum administrador ativo. Só um Administrador pode criar, editar ou excluir outro administrador,
+  ou dar o perfil Administrador a alguém.
+- **Pasta do NervOS protegida**: a pasta onde o NervOS roda (a do repositório, ex.: `D:\Server\NervOS`, ou só
+  a `NervOSWIN` se ela não estiver num repositório) só é acessível pelo perfil **Administrador**, mesmo que o
+  perfil tenha o disco inteiro liberado. Para os outros perfis ela some da aba Arquivos e do seletor de
+  pastas dos Projetos, não pode ser aberta, baixada, editada nem enviada, fica fora do `.zip` da pasta-mãe,
+  e não dá para apagar, mover ou copiar uma pasta que a contenha (ex.: `D:\Server`) nem montá-la num
+  container (Loja e Projetos em Docker). Atalhos/junctions e nomes curtos do Windows também são barrados.
+  Isso protege pelo painel; quem tem "gerenciar projetos" ainda roda programas próprios no servidor,
+  e compartilhamentos de rede do Windows seguem as permissões do próprio Windows.
 - Permissões marcadas como **sensível** (gerenciar projetos, encerrar processos, gerenciar usuários)
   dão controle praticamente total do servidor: libere só para quem confia.
 - 5 senhas erradas seguidas bloqueiam o IP por 1 minuto (o tempo dobra a cada nova tentativa, até 15 min).

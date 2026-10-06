@@ -1,0 +1,112 @@
+# CLAUDE.md
+
+Guia para o Claude Code trabalhar neste repositório.
+
+## O que é
+
+**NervOS** é um painel web para administrar um servidor doméstico **Windows**: login com usuários e perfis de
+permissão, containers do Docker Desktop, loja de apps Docker (catálogo próprio + bibliotecas importadas no formato
+de templates do Portainer), apps locais (Node/.exe) chamados de "Projetos", processos, arquivos, tarefas agendadas,
+gráficos de consumo e registro de atividades. Prioridades: **segurança** e **praticidade** para quem administra.
+
+| Pasta | Plataforma | Situação |
+|---|---|---|
+| `NervOSWIN/` | Windows | Código ativo: quase todo trabalho acontece aqui |
+| `NervOSNUX/` | Linux | Vazio (só `.gitkeep`), planejado |
+
+A documentação de uso para o usuário final está em `NervOSWIN/LEIAME.md`. Ao mudar comportamento visível
+(abas, permissões, arquivos de dados, variáveis do `iniciar.bat`), **atualize o LEIAME.md** junto.
+
+## Ambiente de desenvolvimento
+
+- O repositório fica no servidor Windows (`D:\Server\NervOS`) e costuma ser editado de um PC Linux por um
+  compartilhamento SMB. Comandos de shell rodam no Linux, **não** no servidor: não dá para testar aqui o que
+  depende de Windows (taskkill, pasta Inicializar, Docker Desktop via named pipe, discos `C:\`/`D:\`).
+- Não há testes automatizados, linter nem build. Para validar sintaxe: `node --check arquivo.js`.
+- Para rodar: no servidor, `NervOSWIN\iniciar.bat` (faz `npm install` na 1ª vez e reabre o processo quando ele
+  sai com código 75). Painel em http://localhost:8080.
+- Arquivos `*.json` de dados na raiz de `NervOSWIN/` (usuários, sessões, projetos...) são do servidor em
+  produção e estão no `.gitignore`. **Não leia, edite, apague nem comite** esses arquivos sem pedido explícito:
+  contêm hashes de senha e estado real do servidor.
+
+## Stack
+
+- Node.js 20+, CommonJS (`require`), sem TypeScript e sem bundler.
+- Dependências: `express`, `dockerode`, `systeminformation`. Evite adicionar dependências novas; o projeto
+  prefere módulos nativos do Node (ex.: senhas com `crypto.scrypt`, zip em `src/zip.js` feito à mão).
+- Frontend: HTML + CSS + **um único** `public/js/app.js` em JS puro (sem framework), renderizando com template
+  strings.
+
+## Arquitetura (`NervOSWIN/`)
+
+- `server.js`: roda `src/primeiro-acesso.js` (pergunta o admin no terminal na 1ª vez) e depois monta o Express.
+  Ordem dos middlewares em `/api`: rotas públicas (login) → `auth.autenticar` → `atividades.middleware` → rotas.
+  Também registra limpezas de desligamento (`sistema.aoDesligar`) e tenta a porta por até 15 s ao reiniciar.
+- `src/config.js`: caminhos dos arquivos de dados e variáveis do `iniciar.bat` (`PORT`, `PASTAS`,
+  `SESSAO_HORAS`, `PAINEL_USUARIO`/`PAINEL_SENHA`, `DOCKER_DESKTOP_EXE`). Ajustes da tela Sistema ficam em
+  `nervos.json` e têm prioridade.
+- `src/store.js`: `criarStore(arquivo, padrao)` → `{ ler, gravar, atualizar, existe }`. É o "banco de dados":
+  grava em `.tmp` e renomeia (atômico). Todo dado persistente novo deve usar isso e ter seu caminho em `config.js`
+  e uma linha no `.gitignore`.
+- `src/util.js`: `erro(status, msg)`, `rota(fn)` (envolve handlers async e converte erros em `{ erro }`),
+  `seguro(caminho, req.user)` e `dentroDe` (proteção contra path traversal), e `protegido`/`contemProtegida`/
+  `semProtegida` (pasta do NervOS, `config.PROTEGIDAS`, só para o perfil admin: `req.user.protegidas` vem vazio).
+- `src/auth.js`: lista `PERMISSOES` (fonte única; a tela de perfis é gerada a partir dela), perfis, sessões,
+  `exigir(...perms)`, `podeApp(user, tipo, nome)`, bloqueio por tentativas de senha.
+- `src/rotas/*.js`: um router Express por aba (`containers`, `loja`, `projetos`, `processos`, `arquivos`,
+  `usuarios`, `monitor`, `sistema`, `tarefas`).
+- Demais módulos: `apps.js` (inicia/para Projetos, reinício automático), `docker.js` (conexão e status do Docker
+  Desktop, `traduzirErro`, `dockerPath`), `estados.js` (estado ligado/desligado lembrado dos containers),
+  `atualizacoes.js`, `loja.js` + `catalogo.js`, `historico.js`, `tarefas.js`, `atividades.js`, `discos.js`,
+  `sistema.js` (reiniciar/desligar/iniciar com o Windows).
+- `bibliotecas/*.json`: bibliotecas locais da loja (formato Portainer v2/v3 + extensões do NervOS: campo `nome`,
+  `"web": "8443:https"`, faixas de porta `"25500-25600:25500-25600/tcp"`).
+
+## Padrão de uma rota
+
+```js
+router.post('/coisa/:id/acao', exigir('grupo.permissao'), rota(async (req, res) => {
+  if (!valido) throw erro(400, 'Mensagem em português para o usuário');
+  if (!podeApp(req.user, 'container', nome)) throw erro(403, 'Seu perfil não tem acesso a este container');
+  // ... faz a ação ...
+  req.atividade('containers', `parou o container ${nome}`);   // só é gravado se a resposta for < 400
+  res.json({ ok: true });
+}));
+```
+
+## Regras de segurança (não relaxar)
+
+- Toda rota nova sob `/api` precisa de `exigir(...)` com a permissão adequada. Permissão nova → adicionar em
+  `PERMISSOES` (`src/auth.js`) com `grupo`, `nome` e `perigosa: true` se der controle amplo do servidor; e,
+  se for uma aba nova, em `ABAS` no `public/js/app.js`.
+- Todo caminho vindo do cliente passa por `seguro(p, req.user)`; operações destrutivas também por
+  `naoRaiz` (veja `src/rotas/arquivos.js`). Apagar/mover/copiar uma pasta inteira ou montá-la num container
+  passa por `semProtegida` (não pode conter a pasta do NervOS); listagens escondem itens `protegido`.
+- Só o perfil admin cria/edita/exclui administradores ou dá o perfil admin (`soAdmin` em `src/rotas/usuarios.js`).
+- Respeitar o filtro de apps do perfil com `podeApp` em listagens e ações de containers/projetos/tarefas.
+- Executar programas sempre com `execFile`/`spawn` e array de argumentos, nunca concatenando strings no shell.
+  Usar `windowsHide: true`.
+- Ações relevantes chamam `req.atividade(tipo, texto)` (tipos: `login | containers | projetos | loja | arquivos |
+  usuarios | sistema | tarefas | processos`).
+- No frontend, todo dado interpolado em HTML passa por `esc()`; valores dentro de `onclick="..."` por `q()`.
+- Senhas: só hash scrypt; sessões guardam só o sha256 do token. Nunca logar senhas ou tokens.
+- O perfil `admin` é fixo e o sistema não pode ficar sem administrador ativo.
+- Processos críticos do Windows e o próprio PID do NervOS não podem ser encerrados.
+
+## Convenções de código
+
+- Tudo em **português**: nomes de variáveis/funções, mensagens de erro, logs e textos da interface.
+  Comentários sem acentos (ex.: `// so grava se der certo`); strings visíveis ao usuário com acentos.
+- Estilo compacto: arrow functions, linhas longas, 2 espaços no backend e 4 no `app.js`. Comentários curtos
+  explicando o *porquê*.
+- Logs no console com prefixo `[NervOS]`.
+- O servidor nunca deve cair por erro de uma rota ou do Docker: tratar erros, usar `docker.traduzirErro` para
+  mensagens amigáveis quando o Docker Desktop estiver fechado/ausente (o painel funciona sem Docker).
+- Gravações frequentes são agrupadas com timer `.unref()` (ver `atividades.js` e `auth.js`), e salvas de vez
+  no desligamento via `sistema.aoDesligar`.
+- Considerar Windows: caminhos com `path` (não `/` fixo), BOM do Bloco de Notas ao ler JSON, antivírus
+  segurando arquivos, `dockerPath()` para montar pastas do Windows em containers.
+
+## Commits
+
+Mensagens em português, curtas, descrevendo a mudança.

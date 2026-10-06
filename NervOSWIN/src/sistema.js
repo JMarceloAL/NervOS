@@ -11,16 +11,18 @@ const aoDesligar = fn => limpezas.push(fn);
 // como o NervOS foi aberto: define como o reinicio funciona
 const modo = () => process.env.pm_id !== undefined ? 'pm2' : process.env.NERVOS_SUPERVISOR ? 'iniciar.bat' : 'direto';
 
+const limpar = () => { for (const fn of limpezas.splice(0)) { try { fn(); } catch (e) { console.error('[NervOS] erro ao encerrar:', e.message); } } };
 let saindo = false;
 const sair = (codigo, motivo) => {
   if (saindo) return; saindo = true;
   console.log(`[NervOS] ${motivo}: encerrando...`);
-  for (const fn of limpezas) { try { fn(); } catch (e) { console.error('[NervOS] erro ao encerrar:', e.message); } }
+  limpar();
   process.exit(codigo);
 };
 
 const reiniciar = () => {
   if (modo() === 'direto') {
+    limpar();   // grava sessoes e atividades antes: o NervOS novo le esses arquivos ao abrir
     // aberto com "node server.js" sem o iniciar.bat: abre um NervOS novo antes de sair
     // (o novo espera a porta liberar; no Windows ele ganha uma janela propria com os logs)
     const args = [process.argv[1], ...process.argv.slice(2)];

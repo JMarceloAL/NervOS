@@ -61,7 +61,7 @@ const status = async (forcar) => {
 // abre o Docker Desktop (no Windows ele demora ~30 s a 1 min para aceitar comandos)
 const abrir = async () => {
   const s = await status(true);
-  if (s.rodando) return s;
+  if (s.rodando || Date.now() - pedidoAbrirEm < 60 * 1000) return s;   // outra pessoa acabou de pedir para abrir
   const exe = exeDesktop();
   if (!exe) throw Object.assign(new Error(s.instalado ? 'Não encontrei o Docker Desktop para abrir. Abra ele manualmente no servidor.' : 'Docker Desktop não está instalado neste computador'), { status: 400 });
   const p = spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false });

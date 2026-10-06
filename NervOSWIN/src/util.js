@@ -1,4 +1,4 @@
-const path = require('path');
+const fs = require('fs'), path = require('path');
 
 // erro com status HTTP: throw erro(404, 'Não encontrado')
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
@@ -16,13 +16,38 @@ const dentroDe = (alvo, base) => {
   return rel === '' || (rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel));
 };
 
-// resolve o caminho e garante que esta numa das pastas liberadas
-const seguro = (p, raizes) => {
+// ---- pastas protegidas (a do proprio NervOS): user.protegidas vem vazio so para o Administrador ----
+// caminho real no disco: desfaz atalhos/junctions e nomes curtos do Windows (NERVOS~1).
+// Se ainda nao existe (pasta nova, upload), resolve a parte que existe e junta o resto.
+const real = p => {
+  const resto = [];
+  for (let base = p; ;) {
+    try { return path.join(fs.realpathSync.native(base), ...resto); } catch { }
+    const pai = path.dirname(base);
+    if (pai === base) return p;
+    resto.unshift(path.basename(base)); base = pai;
+  }
+};
+// o Windows ignora ponto/espaco no fim do nome ("NervOS." abre "NervOS")
+const semPontoFinal = p => p.split(path.sep).map(s => s.replace(/[. ]+$/, '') || s).join(path.sep);
+const formas = p => [...new Set([p, semPontoFinal(p), real(p)])];
+const MSG_PROTEGIDA = 'A pasta do NervOS só pode ser acessada pelo Administrador';
+// p esta dentro de uma pasta protegida?
+const protegido = (p, user) => !!user.protegidas.length && formas(p).some(f => user.protegidas.some(b => dentroDe(f, b)));
+// p e uma pasta protegida ou contem uma (ex.: D:\Server contem D:\Server\NervOS)?
+const contemProtegida = (p, user) => !!user.protegidas.length && formas(p).some(f => user.protegidas.some(b => dentroDe(b, f)));
+// para apagar/mover/copiar/montar pastas inteiras: nao deixa levar a pasta do NervOS junto
+const semProtegida = (p, user) => { if (contemProtegida(p, user)) throw erro(403, 'Essa pasta contém a pasta do NervOS, que só o Administrador pode acessar'); return p; };
+
+// resolve o caminho e garante que esta numa das pastas liberadas (e fora das protegidas)
+const seguro = (p, user) => {
   if (!p) throw erro(400, 'Caminho não informado');
   const r = path.resolve(String(p));
-  if (!raizes.some(b => dentroDe(r, b))) throw erro(403, 'Pasta não liberada para o seu perfil');
+  if (r.indexOf(':', 2) >= 0) throw erro(400, 'Caminho inválido');   // fluxos alternativos do NTFS (arquivo::$DATA)
+  if (!user.pastas.some(b => dentroDe(r, b))) throw erro(403, 'Pasta não liberada para o seu perfil');
+  if (protegido(r, user)) throw erro(403, MSG_PROTEGIDA);
   return r;
 };
 const ehRaiz = (p, raizes) => raizes.some(b => path.relative(b, p) === '');
 
-module.exports = { erro, rota, dentroDe, seguro, ehRaiz };
+module.exports = { erro, rota, dentroDe, seguro, ehRaiz, protegido, contemProtegida, semProtegida };

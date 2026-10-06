@@ -67,6 +67,8 @@ const ACOES = {
 const acaoContainer = async (nome, acao) => {
   const a = ACOES[acao];
   if (!a) throw erro(400, 'Ação inválida');
+  // durante a atualizacao o container e parado, renomeado e recriado: mexer nele no meio quebraria a troca
+  if (atualizacoes.emAndamento(nome)) throw erro(409, `O container ${nome} está sendo atualizado. Aguarde terminar.`);
   try { await a.fn(docker.getContainer(nome)); }
   catch (e) { if (e.statusCode !== 304) throw traduzirErro(e); }   // 304 = ja estava no estado pedido
   estados.definir(nome, a.estado);   // lembrado para quando o servidor religar

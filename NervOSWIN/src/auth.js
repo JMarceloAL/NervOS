@@ -2,7 +2,7 @@
 const crypto = require('crypto');
 const config = require('./config');
 const { criarStore } = require('./store');
-const { erro, dentroDe } = require('./util');
+const { erro, dentroDe, protegido } = require('./util');
 const discos = require('./discos');
 
 // ---- catalogo de permissoes (o painel monta a tela de perfis a partir desta lista) ----
@@ -114,7 +114,10 @@ const autenticar = (req, res, next) => {
   if (!u || !u.ativo) { encerrarSessoes(s.usuario); return res.status(401).json({ erro: 'Usuário desativado' }); }
   s.expira = Date.now() + DURACAO;   // sessao renova enquanto estiver em uso
   const perfil = dados.perfis.find(p => p.id === u.perfil);
-  req.user = { usuario: u.usuario, token, perfil: perfil ? { id: perfil.id, nome: perfil.nome } : null, permissoes: new Set(permissoesDo(perfil)), pastas: pastasDo(perfil), apps: appsDo(perfil) };
+  // a pasta do NervOS so e liberada para o perfil Administrador (nem como raiz de outro perfil)
+  const protegidas = perfil && perfil.id === ADMIN ? [] : config.PROTEGIDAS;
+  req.user = { usuario: u.usuario, token, perfil: perfil ? { id: perfil.id, nome: perfil.nome } : null, permissoes: new Set(permissoesDo(perfil)), pastas: [], protegidas, apps: appsDo(perfil) };
+  req.user.pastas = pastasDo(perfil).filter(p => !protegido(p, req.user));
   next();
 };
 
