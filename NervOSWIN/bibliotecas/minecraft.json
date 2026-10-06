@@ -1,0 +1,98 @@
+{
+  "nome": "Minecraft",
+  "version": "3",
+  "templates": [
+    {
+      "type": 1,
+      "name": "crafty",
+      "title": "Crafty Controller",
+      "description": "Painel web para criar e gerenciar vários servidores Minecraft (Java e Bedrock): instala versões, faz backups, agenda tarefas e mostra o console.",
+      "note": "Abra em https://IP-DO-SERVIDOR:8443 (o certificado é autoassinado: aceite o aviso do navegador). Usuário inicial: admin. A senha é gerada na primeira execução e fica no arquivo default-creds.txt em /crafty/app/config. Dica: aponte esse volume para uma pasta do PC (ex.: D:\\Crafty\\config) para abrir o arquivo pela aba Arquivos. Ao criar servidores no Crafty, use portas entre 25500 e 25600 (Java) ou 19132 (Bedrock).",
+      "categories": ["Jogos", "Minecraft"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/crafty-controller.png",
+      "image": "registry.gitlab.com/crafty-controller/crafty-4:latest",
+      "web": "8443:https",
+      "ports": ["8443:8443/tcp", "8123:8123/tcp", "19132:19132/udp", "25500-25600:25500-25600/tcp"],
+      "volumes": [
+        { "container": "/crafty/backups" },
+        { "container": "/crafty/logs" },
+        { "container": "/crafty/servers" },
+        { "container": "/crafty/app/config" },
+        { "container": "/crafty/import" }
+      ],
+      "env": [
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo" }
+      ],
+      "restart_policy": "unless-stopped"
+    },
+    {
+      "type": 1,
+      "name": "minecraft-java",
+      "title": "Minecraft Java (servidor)",
+      "description": "Servidor Minecraft Java Edition pronto (imagem itzg). Escolha Vanilla, Paper, Purpur, Spigot, Fabric, Forge, NeoForge ou Quilt e a versão; ele baixa tudo sozinho.",
+      "note": "Os jogadores conectam em IP-DO-SERVIDOR:25565. Mundo, plugins e mods ficam em /data. Para usar o console, abra os Logs do container. Ao instalar você aceita a EULA da Mojang (minecraft.net/eula).",
+      "categories": ["Jogos", "Minecraft"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/minecraft.png",
+      "image": "itzg/minecraft-server:latest",
+      "interactive": true,
+      "ports": ["25565:25565/tcp"],
+      "volumes": [{ "container": "/data" }],
+      "env": [
+        { "name": "EULA", "label": "Aceitar a EULA da Mojang", "select": [{ "text": "Aceito (obrigatório)", "value": "TRUE", "default": true }] },
+        { "name": "TYPE", "label": "Tipo de servidor", "select": [
+          { "text": "Vanilla (oficial)", "value": "VANILLA", "default": true },
+          { "text": "Paper (plugins, mais leve)", "value": "PAPER" },
+          { "text": "Purpur", "value": "PURPUR" },
+          { "text": "Spigot", "value": "SPIGOT" },
+          { "text": "Fabric (mods)", "value": "FABRIC" },
+          { "text": "Forge (mods)", "value": "FORGE" },
+          { "text": "NeoForge (mods)", "value": "NEOFORGE" },
+          { "text": "Quilt (mods)", "value": "QUILT" }
+        ] },
+        { "name": "VERSION", "label": "Versão do Minecraft", "default": "LATEST", "description": "LATEST ou uma versão, ex.: 1.21.1" },
+        { "name": "MEMORY", "label": "Memória (RAM)", "default": "2G", "description": "ex.: 2G, 4G" },
+        { "name": "MOTD", "label": "Mensagem do servidor", "default": "Servidor NervOS" },
+        { "name": "DIFFICULTY", "label": "Dificuldade", "select": [
+          { "text": "Pacífico", "value": "peaceful" }, { "text": "Fácil", "value": "easy", "default": true },
+          { "text": "Normal", "value": "normal" }, { "text": "Difícil", "value": "hard" }
+        ] },
+        { "name": "MAX_PLAYERS", "label": "Máximo de jogadores", "default": "20" },
+        { "name": "ONLINE_MODE", "label": "Só contas originais", "select": [
+          { "text": "Sim (recomendado)", "value": "TRUE", "default": true }, { "text": "Não (aceita piratas)", "value": "FALSE" }
+        ] },
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
+      ],
+      "restart_policy": "unless-stopped"
+    },
+    {
+      "type": 1,
+      "name": "minecraft-bedrock",
+      "title": "Minecraft Bedrock (servidor)",
+      "description": "Servidor Minecraft Bedrock Edition (celular, consoles e Windows 10/11), imagem itzg. Baixa e atualiza o servidor oficial sozinho.",
+      "note": "Os jogadores conectam em IP-DO-SERVIDOR, porta 19132. Mundo e configurações ficam em /data. Ao instalar você aceita a EULA da Mojang (minecraft.net/eula). Se o Crafty também estiver instalado, troque a porta de um dos dois (ambos usam 19132/udp).",
+      "categories": ["Jogos", "Minecraft"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/minecraft.png",
+      "image": "itzg/minecraft-bedrock-server:latest",
+      "interactive": true,
+      "ports": ["19132:19132/udp"],
+      "volumes": [{ "container": "/data" }],
+      "env": [
+        { "name": "EULA", "label": "Aceitar a EULA da Mojang", "select": [{ "text": "Aceito (obrigatório)", "value": "TRUE", "default": true }] },
+        { "name": "VERSION", "label": "Versão", "default": "LATEST", "description": "LATEST, PREVIEW ou uma versão" },
+        { "name": "SERVER_NAME", "label": "Nome do servidor", "default": "Servidor NervOS" },
+        { "name": "GAMEMODE", "label": "Modo de jogo", "select": [
+          { "text": "Sobrevivência", "value": "survival", "default": true }, { "text": "Criativo", "value": "creative" }, { "text": "Aventura", "value": "adventure" }
+        ] },
+        { "name": "DIFFICULTY", "label": "Dificuldade", "select": [
+          { "text": "Pacífico", "value": "peaceful" }, { "text": "Fácil", "value": "easy", "default": true },
+          { "text": "Normal", "value": "normal" }, { "text": "Difícil", "value": "hard" }
+        ] },
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
+      ],
+      "restart_policy": "unless-stopped"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+@echo off
+cd /d "%~dp0"
+
+if not exist node_modules call npm install
+rem Na primeira vez o NervOS pergunta aqui no terminal o usuario e a senha do administrador.
+rem Depois disso, troque a senha pelo painel (Minha senha) e gerencie as contas na aba Usuarios.
+set PASTAS=D:\
+rem O botao Sistema > Reiniciar do painel fecha o NervOS com o codigo 75
+rem e este laco abre ele de novo. Qualquer outro codigo (fechou de verdade) para aqui.
+set NERVOS_SUPERVISOR=1
+:iniciar
+node server.js
+if %errorlevel%==75 (
+  echo.
+  echo Reiniciando o NervOS...
+  goto iniciar
+)
+pause

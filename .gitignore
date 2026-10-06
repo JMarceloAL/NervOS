@@ -1,0 +1,26 @@
+# dependencias (o iniciar.bat roda "npm install" na primeira vez)
+node_modules/
+
+# dados gerados pelo NervOS em execucao (usuarios, senhas, sessoes, historico...)
+usuarios.json
+sessoes.json
+historico.json
+atividades.json
+estado-containers.json
+projetos.json
+lojas.json
+tarefas.json
+nervos.json
+*.json.tmp
+cache/
+
+# backups antigos
+backup-*/
+
+# sistema / editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log
