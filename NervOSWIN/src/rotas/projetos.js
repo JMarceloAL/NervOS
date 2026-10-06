@@ -102,6 +102,13 @@ router.post('/projetos/:nome/stop', exigir('projetos.controlar'), rota((req, res
 }));
 
 router.get('/projetos/:nome/logs', exigir('projetos.ver'), rota((req, res) => res.type('text').send(apps.logs(buscarDo(req, req.params.nome).nome))));
+// logs ao vivo (SSE): o que ja tem e depois cada linha nova
+router.get('/projetos/:nome/logs/ao-vivo', exigir('projetos.ver'), rota((req, res) => {
+  const nome = buscarDo(req, req.params.nome).nome;
+  const canal = require('../eventos').abrir(req, res, u => u.permissoes.has('projetos.ver') && podeApp(u, 'projeto', nome));
+  canal.enviar('inicio', apps.logs(nome));
+  canal.aoFechar(apps.aoLog(nome, t => canal.enviar('log', t)));
+}));
 
 router.put('/projetos/:nome', exigir('projetos.gerenciar'), rota((req, res) => {
   const atual = buscarDo(req, req.params.nome);

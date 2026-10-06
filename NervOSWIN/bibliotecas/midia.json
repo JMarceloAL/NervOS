@@ -1,0 +1,71 @@
+{
+  "nome": "Mídia e conversores",
+  "version": "3",
+  "templates": [
+    {
+      "type": 1,
+      "name": "metube",
+      "title": "MeTube",
+      "description": "Baixa vídeos do YouTube e de centenas de outros sites (yt-dlp) pelo navegador. Também baixa só o áudio em MP3, playlists e canais inteiros.",
+      "note": "Abra em http://IP-DO-SERVIDOR:8081, cole o link do vídeo e escolha a qualidade; para só o áudio, escolha o formato MP3. Os arquivos ficam em /downloads: aponte esse volume para uma pasta do PC (ex.: D:\\Downloads\\YouTube) para abri-los pela aba Arquivos. O MeTube não tem login: qualquer pessoa da rede consegue usá-lo, então não exponha a porta na internet.",
+      "categories": ["Mídia", "Downloads"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/metube.png",
+      "image": "ghcr.io/alexta69/metube:latest",
+      "web": "8081",
+      "ports": ["8081:8081/tcp"],
+      "volumes": [{ "container": "/downloads" }],
+      "env": [
+        { "name": "DEFAULT_THEME", "label": "Tema", "select": [
+          { "text": "Automático", "value": "auto", "default": true }, { "text": "Claro", "value": "light" }, { "text": "Escuro", "value": "dark" }
+        ] },
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
+      ],
+      "restart_policy": "unless-stopped"
+    },
+    {
+      "type": 1,
+      "name": "yt-dlp-webui",
+      "title": "yt-dlp Web UI",
+      "description": "Alternativa ao MeTube: interface web para o yt-dlp com mais opções (formatos, legendas, argumentos personalizados) e fila de downloads.",
+      "note": "Abra em http://IP-DO-SERVIDOR:3033. Os arquivos ficam em /downloads: aponte esse volume para uma pasta do PC para abri-los pela aba Arquivos. Não tem login por padrão: não exponha a porta na internet.",
+      "categories": ["Mídia", "Downloads"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/yt-dlp.png",
+      "image": "marcobaobao/yt-dlp-webui:latest",
+      "web": "3033",
+      "ports": ["3033:3033/tcp"],
+      "volumes": [{ "container": "/downloads" }, { "container": "/config" }],
+      "env": [
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
+      ],
+      "restart_policy": "unless-stopped"
+    },
+    {
+      "type": 1,
+      "name": "convertx",
+      "title": "ConvertX",
+      "description": "Conversor de arquivos pelo navegador: vídeo para MP3 e outros formatos de áudio/vídeo (ffmpeg), imagens (PNG, JPG, WEBP, HEIC, AVIF, ICO, SVG...), documentos e mais de mil formatos.",
+      "note": "Abra em http://IP-DO-SERVIDOR:3000 e crie a primeira conta (ela vira a conta do painel; outras só podem se cadastrar se você liberar abaixo). Envie os arquivos, escolha o formato de saída e baixe o resultado. Os arquivos ficam em /app/data e são apagados sozinhos depois do tempo configurado. Defina uma chave secreta para o login não cair toda vez que o container reiniciar.",
+      "categories": ["Mídia", "Utilitários"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/convertx.png",
+      "image": "ghcr.io/c4illin/convertx:latest",
+      "web": "3000",
+      "ports": ["3000:3000/tcp"],
+      "volumes": [{ "container": "/app/data" }],
+      "env": [
+        { "name": "JWT_SECRET", "label": "Chave secreta das sessões", "description": "Texto longo e aleatório. Em branco = gera uma nova a cada reinício (todos precisam entrar de novo)" },
+        { "name": "HTTP_ALLOWED", "label": "Permitir acesso por http://", "select": [
+          { "text": "Sim (necessário sem HTTPS)", "value": "true", "default": true }, { "text": "Não (só atrás de proxy HTTPS)", "value": "false" }
+        ] },
+        { "name": "ACCOUNT_REGISTRATION", "label": "Outras pessoas podem criar conta", "select": [
+          { "text": "Não (só a primeira conta)", "value": "false", "default": true }, { "text": "Sim", "value": "true" }
+        ] },
+        { "name": "AUTO_DELETE_EVERY_N_HOURS", "label": "Apagar arquivos após (horas)", "default": "24", "description": "0 = nunca apagar" },
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
+      ],
+      "restart_policy": "unless-stopped"
+    }
+  ]
+}

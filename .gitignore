@@ -11,6 +11,8 @@ projetos.json
 lojas.json
 tarefas.json
 nervos.json
+lixeira.json
+atalhos.json
 *.json.tmp
 cache/
 

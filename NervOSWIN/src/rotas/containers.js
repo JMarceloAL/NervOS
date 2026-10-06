@@ -1,10 +1,13 @@
 // Containers do Docker Desktop
 const router = require('express').Router();
+const { PassThrough } = require('stream');
+const { StringDecoder } = require('string_decoder');
 const { docker, traduzirErro, status, abrir } = require('../docker');
 const { exigir, podeApp } = require('../auth');
 const estados = require('../estados');
 const atualizacoes = require('../atualizacoes');
 const atividades = require('../atividades');
+const eventos = require('../eventos');
 const { rota, erro } = require('../util');
 
 const dk = fn => rota(async (req, res) => { try { await fn(req, res); } catch (e) { throw traduzirErro(e); } });
@@ -83,10 +86,26 @@ router.post('/containers/:id/:acao', dk(async (req, res) => {
   res.json({ ok: true });
 }));
 
+const semControle = t => t.replace(/[\u0000-\u0008\u000e-\u001f]/g, '');
 router.get('/containers/:id/logs', exigir('containers.ver'), dk(async (req, res) => {
   const { c } = await conferir(req, req.params.id);
   const b = await c.logs({ stdout: true, stderr: true, tail: 300 });
-  res.type('text').send(b.toString('utf8').replace(/[\u0000-\u0008\u000e-\u001f]/g, ''));
+  res.type('text').send(semControle(b.toString('utf8')));
+}));
+
+// logs ao vivo (SSE): as ultimas 300 linhas e depois cada linha nova, ate fechar a janela
+router.get('/containers/:id/logs/ao-vivo', exigir('containers.ver'), dk(async (req, res) => {
+  const { c, nome } = await conferir(req, req.params.id);
+  const tty = !!(await c.inspect()).Config.Tty;
+  const fluxo = await c.logs({ stdout: true, stderr: true, tail: 300, follow: true });
+  const canal = eventos.abrir(req, res, u => u.permissoes.has('containers.ver') && podeApp(u, 'container', nome));
+  // sem TTY o Docker mistura stdout e stderr num formato com cabecalhos: separa antes de mandar
+  const saida = new PassThrough(), dec = new StringDecoder('utf8');
+  if (tty) fluxo.pipe(saida); else docker.modem.demuxStream(fluxo, saida, saida);
+  saida.on('data', d => canal.enviar('log', semControle(dec.write(d))));
+  fluxo.on('end', () => { canal.enviar('fim', 'O container parou.'); canal.fechar(); });
+  fluxo.on('error', () => canal.fechar());
+  canal.aoFechar(() => { try { fluxo.destroy(); } catch { } });
 }));
 
 module.exports = Object.assign(router, { acaoContainer });

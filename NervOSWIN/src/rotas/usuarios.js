@@ -48,32 +48,53 @@ const validarPerfilDados = (body) => {
 // ---- login / sessao ----
 publico.post('/login', rota((req, res) => {
   const usuario = String(req.body.usuario || '').trim().toLowerCase().slice(0, 32);
+  const ip = auth.ipDe(req);
   try {
-    const token = auth.login(req.body.usuario, req.body.senha, req.ip);
-    atividades.registrar(usuario, 'login', `entrou (${req.ip})`);
+    const token = auth.login(req.body.usuario, req.body.senha, req);
+    atividades.registrar(usuario, 'login', `entrou (${ip})`);
     res.json({ token });
   } catch (e) {
-    atividades.registrar(usuario || '?', 'login', `${e.status === 429 ? 'bloqueado por excesso de tentativas' : 'errou a senha'} (${req.ip})`, false);
+    atividades.registrar(usuario || '?', 'login', `${e.status === 429 ? 'bloqueado por excesso de tentativas' : 'errou a senha'} (${ip})`, false);
     throw e;
   }
 }));
 
 router.post('/logout', (req, res) => { auth.logout(req.user.token); atividades.registrar(req.user.usuario, 'login', 'saiu'); res.json({ ok: true }); });
 
-router.get('/me', (req, res) => res.json({ usuario: req.user.usuario, perfil: req.user.perfil, permissoes: [...req.user.permissoes] }));
+router.get('/me', (req, res) => res.json({
+  usuario: req.user.usuario, perfil: req.user.perfil, permissoes: [...req.user.permissoes],
+  trocarSenha: req.user.trocarSenha, todosApps: !req.user.apps
+}));
 
 router.post('/me/senha', rota((req, res) => {
   const { atual, nova } = req.body;
   auth.validarSenha(nova);
+  if (atual === nova) throw erro(400, 'A nova senha precisa ser diferente da atual');
   store.atualizar(d => {
     const u = d.usuarios.find(x => x.usuario === req.user.usuario);
     if (!u || !auth.conferirSenha(atual, u.hash)) throw erro(400, 'Senha atual incorreta');
     u.hash = auth.hashSenha(nova);
+    delete u.trocarSenha;
   });
   auth.encerrarSessoes(req.user.usuario, req.user.token);   // desloga os outros aparelhos
-  req.atividade('usuarios', 'trocou a própria senha');
+  req.atividade('usuarios', req.user.trocarSenha ? 'criou a própria senha (troca pedida pelo administrador)' : 'trocou a própria senha');
   res.json({ ok: true });
 }));
+
+// ---- aparelhos conectados (sessoes) da propria conta ----
+router.get('/me/sessoes', (req, res) => res.json(auth.listarSessoes(req.user.usuario, req.user.token)));
+router.delete('/me/sessoes/:id', rota((req, res) => {
+  const atual = auth.listarSessoes(req.user.usuario, req.user.token).find(s => s.atual);
+  if (atual && atual.id === req.params.id) throw erro(400, 'Para encerrar esta sessão, use Sair');
+  if (!auth.encerrarSessao(req.user.usuario, req.params.id)) throw erro(404, 'Sessão não encontrada (talvez já tenha saído)');
+  req.atividade('login', 'desconectou um dos seus aparelhos');
+  res.json({ ok: true });
+}));
+router.post('/me/sessoes/sair-dos-outros', (req, res) => {
+  const n = auth.encerrarSessoes(req.user.usuario, req.user.token);
+  req.atividade('login', `saiu de todos os outros aparelhos (${n})`);
+  res.json({ ok: true, encerradas: n });
+});
 
 // ---- daqui pra baixo: so quem gerencia usuarios ----
 router.use(['/permissoes', '/perfis', '/perfis-apps', '/usuarios'], exigir('usuarios.gerenciar'));
@@ -133,7 +154,7 @@ router.delete('/perfis/:id', rota((req, res) => {
 }));
 
 // ---- usuarios ----
-router.get('/usuarios', rota((req, res) => res.json(store.ler().usuarios.map(semHash))));
+router.get('/usuarios', rota((req, res) => res.json(store.ler().usuarios.map(u => ({ ...semHash(u), sessoes: auth.contarSessoes(u.usuario) })))));
 
 router.post('/usuarios', rota((req, res) => {
   const usuario = String(req.body.usuario || '').trim().toLowerCase();
@@ -144,11 +165,33 @@ router.post('/usuarios', rota((req, res) => {
     if (d.usuarios.some(u => u.usuario === usuario)) throw erro(409, 'Esse usuário já existe');
     if (!d.perfis.some(p => p.id === req.body.perfil)) throw erro(400, 'Escolha um perfil válido');
     const u = { usuario, perfil: req.body.perfil, hash: auth.hashSenha(req.body.senha), ativo: req.body.ativo !== false, criadoEm: new Date().toISOString() };
+    if (req.body.trocarSenha !== false) u.trocarSenha = true;   // a senha foi escolhida por outra pessoa: troca no 1o acesso
     d.usuarios.push(u);
     return u;
   });
   req.atividade('usuarios', `criou o usuário ${novo.usuario} (perfil ${novo.perfil})`);
   res.json(semHash(novo));
+}));
+
+// ---- sessoes de outro usuario ----
+const contaAlvo = (req, acao) => {
+  const u = store.ler().usuarios.find(x => x.usuario === req.params.usuario);
+  if (!u) throw erro(404, 'Usuário não encontrado');
+  if (acao && u.perfil === ADMIN && u.usuario !== req.user.usuario) soAdmin(req, 'Só um Administrador pode desconectar um administrador');
+  return u;
+};
+router.get('/usuarios/:usuario/sessoes', rota((req, res) => res.json(auth.listarSessoes(contaAlvo(req).usuario, req.user.token))));
+router.delete('/usuarios/:usuario/sessoes', rota((req, res) => {
+  const u = contaAlvo(req, true);
+  const n = auth.encerrarSessoes(u.usuario, u.usuario === req.user.usuario ? req.user.token : undefined);
+  req.atividade('usuarios', `desconectou ${u.usuario} de todos os aparelhos (${n})`);
+  res.json({ ok: true, encerradas: n });
+}));
+router.delete('/usuarios/:usuario/sessoes/:id', rota((req, res) => {
+  const u = contaAlvo(req, true);
+  if (!auth.encerrarSessao(u.usuario, req.params.id)) throw erro(404, 'Sessão não encontrada (talvez já tenha saído)');
+  req.atividade('usuarios', `desconectou um aparelho de ${u.usuario}`);
+  res.json({ ok: true });
 }));
 
 router.put('/usuarios/:usuario', rota((req, res) => {
@@ -168,12 +211,16 @@ router.put('/usuarios/:usuario', rota((req, res) => {
       if (eu && !ativo) throw erro(400, 'Você não pode desativar a sua própria conta');
       u.ativo = !!ativo;
     }
-    if (senha) u.hash = auth.hashSenha(senha);
+    if (senha) {
+      u.hash = auth.hashSenha(senha);
+      // senha redefinida por outra pessoa: pede para o dono criar a dele no proximo acesso
+      if (req.body.trocarSenha && !eu) u.trocarSenha = true; else delete u.trocarSenha;
+    }
     garantirAdmin(d);
     return u;
   });
   if (senha || !u.ativo) auth.encerrarSessoes(u.usuario, eu ? req.user.token : undefined);   // senha trocada / conta desativada: derruba as sessoes
-  req.atividade('usuarios', `editou o usuário ${u.usuario}${perfil !== undefined ? ` (perfil ${u.perfil})` : ''}${senha ? ', trocou a senha' : ''}${ativo === false ? ', desativou' : ''}`);
+  req.atividade('usuarios', `editou o usuário ${u.usuario}${perfil !== undefined ? ` (perfil ${u.perfil})` : ''}${senha ? `, trocou a senha${u.trocarSenha ? ' (pediu troca no próximo acesso)' : ''}` : ''}${ativo === false ? ', desativou' : ''}`);
   res.json(semHash(u));
 }));
 

@@ -1,8 +1,12 @@
 // Gerenciador dos apps locais (Node ou .exe) que rodam fora do Docker
 const fs = require('fs'), path = require('path');
 const { spawn, execFileSync } = require('child_process');
+const { EventEmitter } = require('events');
 
 const ehWindows = process.platform === 'win32';
+// avisos para o painel ao vivo: 'mudou' (ligou/parou/caiu) e 'log' (linha nova)
+const avisos = new EventEmitter();
+avisos.setMaxListeners(0);
 const runs = new Map();     // nome -> execucao atual
 const quedas = new Map();   // nome -> horarios das ultimas quedas (limita o reinicio automatico)
 const MAX_QUEDAS = 3, JANELA_QUEDAS = 5 * 60 * 1000, ESPERA_REINICIO = 5000;
@@ -42,7 +46,7 @@ const iniciar = (nome, cfg, logsAnteriores) => {
   const runtime = resolveRuntime(pasta, arquivo, cfg.comando);
   const env = { ...process.env, PORT: String(porta || 3000), NODE_ENV: 'production' };
   const logs = logsAnteriores || [];
-  const add = t => { logs.push(t); if (logs.length > 500) logs.splice(0, logs.length - 500); };
+  const add = t => { logs.push(t); if (logs.length > 500) logs.splice(0, logs.length - 500); avisos.emit('log', nome, t); };
   const run = { proc: { exitCode: null, signalCode: null, kill() { } }, cfg, logs, lastStart: Date.now() };
   runs.set(nome, run);
 
@@ -72,7 +76,8 @@ const iniciar = (nome, cfg, logsAnteriores) => {
     proc.stderr.on('data', d => add(d.toString()));
     proc.stdin.on('error', () => { });   // app fechou o stdin: ignora em vez de derrubar o NervOS
     proc.on('error', e => add(`\n[erro ao iniciar] ${e.message}\n`));
-    proc.on('exit', code => { add(`\n[processo encerrado] codigo=${code ?? 0}\n`); aoCair(code); });
+    proc.on('exit', code => { add(`\n[processo encerrado] codigo=${code ?? 0}\n`); avisos.emit('mudou', nome); aoCair(code); });
+    proc.on('spawn', () => avisos.emit('mudou', nome));
   };
 
   // apps Node sem node_modules: instala em segundo plano (o painel nao trava) e mostra a saida nos Logs
@@ -98,6 +103,7 @@ const parar = nome => {
   const vivo = rodando(nome);
   runs.delete(nome);   // antes de matar: assim o 'exit' sabe que foi o painel e nao reinicia
   if (vivo) matarArvore(run.proc);
+  avisos.emit('mudou', nome);
   return true;
 };
 
@@ -107,4 +113,8 @@ const logs = nome => (runs.get(nome)?.logs || []).join('');
 // processos principais dos apps rodando (para medir CPU e memoria nos graficos)
 const pids = () => [...runs].filter(([n]) => rodando(n)).map(([nome, r]) => ({ nome, pid: r.proc.pid })).filter(x => x.pid);
 
-module.exports = { iniciar, parar, reiniciar, pararTodos, rodando, logs, pids };
+const aoMudar = fn => avisos.on('mudou', fn);
+// assina as linhas novas de log de um app; retorna a funcao que cancela
+const aoLog = (nome, fn) => { const f = (n, t) => { if (n === nome) fn(t); }; avisos.on('log', f); return () => avisos.off('log', f); };
+
+module.exports = { iniciar, parar, reiniciar, pararTodos, rodando, logs, pids, aoMudar, aoLog };

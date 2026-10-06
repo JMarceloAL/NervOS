@@ -3,8 +3,9 @@ const router = require('express').Router();
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { exigir } = require('../auth');
 const discos = require('../discos');
+const lixeira = require('../lixeira');
 const { zipar } = require('../zip');
-const { rota, erro, seguro, ehRaiz, protegido, contemProtegida, semProtegida } = require('../util');
+const { rota, erro, seguro, ehRaiz, protegido, contemProtegida, semProtegida, naLixeira } = require('../util');
 
 const MAX_TEXTO = 2 * 1024 * 1024;
 // apagar/mover/copiar: nem a raiz liberada, nem uma pasta que contenha a do NervOS
@@ -20,7 +21,7 @@ router.get('/arquivos', exigir('arquivos.ver'), rota((req, res) => {
   const d = seguro(req.query.p, req.user);
   if (!fs.existsSync(d)) throw erro(404, 'Pasta não encontrada');
   const itens = [], esconder = contemProtegida(d, req.user);   // pasta que contem a do NervOS: ela some da lista
-  for (const n of fs.readdirSync(d)) { try { const f = path.join(d, n); if (esconder && protegido(f, req.user)) continue; const s = fs.statSync(f); itens.push({ nome: n, pasta: s.isDirectory(), tam: s.size, caminho: f }); } catch { } }
+  for (const n of fs.readdirSync(d)) { try { const f = path.join(d, n); if ((esconder && protegido(f, req.user)) || naLixeira(f)) continue; const s = fs.statSync(f); itens.push({ nome: n, pasta: s.isDirectory(), tam: s.size, caminho: f }); } catch { } }
   res.json({ caminho: d, pai: ehRaiz(d, raizes) ? '' : path.dirname(d), itens: itens.sort((a, b) => b.pasta - a.pasta || a.nome.localeCompare(b.nome)) });
 }));
 
@@ -37,7 +38,7 @@ router.get('/arquivos/zip', exigir('arquivos.ver'), rota(async (req, res) => {
   const nome = (path.basename(d) || d.replace(/[^a-z0-9]/gi, '') || 'pasta') + '.zip';
   res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${nome.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(nome)}` });
   try {
-    const r = await zipar(d, res, f => protegido(f, req.user));   // a pasta do NervOS fica fora do zip
+    const r = await zipar(d, res, f => protegido(f, req.user) || naLixeira(f));   // a pasta do NervOS e a lixeira ficam fora do zip
     res.end();
     require('../atividades').registrar(req.user.usuario, 'arquivos', `baixou a pasta ${d} como .zip (${r.arquivos} arquivos${r.pulados.length ? `, ${r.pulados.length} em uso pulados` : ''})`);
   } catch (e) {
@@ -118,11 +119,41 @@ router.put('/upload', exigir('arquivos.editar'), rota((req, res) => new Promise(
   req.pipe(o);
 })));
 
+// apagar: vai para a lixeira do disco; com definitivo=1 apaga de vez
 router.delete('/arquivos', exigir('arquivos.apagar'), rota((req, res) => {
   const alvo = naoRaiz(seguro(req.query.p, req.user), req);
-  fs.rmSync(alvo, { recursive: true });
-  req.atividade('arquivos', `apagou ${alvo}`);
+  if (!fs.existsSync(alvo)) throw erro(404, 'Item não encontrado (talvez já tenha sido apagado)');
+  if (req.query.definitivo === '1') {
+    fs.rmSync(alvo, { recursive: true });
+    req.atividade('arquivos', `apagou de vez ${alvo}`);
+  } else {
+    lixeira.mover(alvo, req.user.usuario);
+    req.atividade('arquivos', `moveu para a lixeira ${alvo}`);
+  }
   res.json({ ok: true });
+}));
+
+// ---- lixeira: cada um ve e restaura so o que poderia acessar no lugar original ----
+router.get('/lixeira', exigir('arquivos.apagar'), rota((req, res) => res.json({ dias: lixeira.dias(), itens: lixeira.listar(req.user) })));
+router.post('/lixeira/:id/restaurar', exigir('arquivos.apagar'), rota((req, res) => {
+  const i = lixeira.restaurar(req.params.id, req.user);
+  req.atividade('arquivos', `restaurou da lixeira ${i.original}`);
+  res.json({ ok: true, caminho: i.original });
+}));
+router.delete('/lixeira/:id', exigir('arquivos.apagar'), rota((req, res) => {
+  const i = lixeira.apagarDeVez(req.params.id, req.user);
+  req.atividade('arquivos', `apagou de vez da lixeira ${i.original}`);
+  res.json({ ok: true });
+}));
+router.delete('/lixeira', exigir('arquivos.apagar'), rota((req, res) => {
+  const r = lixeira.esvaziar(req.user);
+  req.atividade('arquivos', `esvaziou a lixeira (${r.apagados} itens${r.falhas ? `, ${r.falhas} em uso ficaram` : ''})`);
+  res.json(r);
+}));
+router.put('/lixeira/dias', exigir('sistema.gerenciar'), rota((req, res) => {
+  const d = lixeira.definirDias(req.body.dias);
+  req.atividade('sistema', d ? `definiu a lixeira para apagar itens com mais de ${d} dias` : 'desligou a limpeza automática da lixeira');
+  res.json({ dias: d });
 }));
 
 module.exports = router;

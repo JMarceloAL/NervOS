@@ -147,8 +147,8 @@ const atualizarVencidas = () => {
 setTimeout(atualizarVencidas, 3000).unref();
 setInterval(atualizarVencidas, 3600 * 1000).unref();
 
-// ---- bibliotecas locais: cada arquivo .json da pasta bibliotecas/ vira uma biblioteca fixa ----
-// (le de novo so quando o arquivo muda; o campo opcional "nome" no JSON da o nome exibido)
+// ---- bibliotecas locais: os arquivos .json da pasta bibliotecas/ entram na biblioteca do NervOS ----
+// (le de novo so quando o arquivo muda; a chave continua "arquivo/app" para nao confundir apps de arquivos diferentes)
 const locaisCache = new Map();   // arquivo -> { mtime, bib }
 const locais = () => {
   let arquivos = [];
@@ -163,6 +163,7 @@ const locais = () => {
     try {
       const json = JSON.parse(fs.readFileSync(arq, 'utf8').replace(/^\uFEFF/, ''));
       const { apps, ignorados } = converterLista(json, id);
+      apps.forEach(a => { a.biblioteca = PROPRIA; });
       bib = { id, nome: texto(json.nome || f.replace(/\.json$/i, ''), 40), url: '', arquivo: 'bibliotecas/' + f, fixa: true, local: true, apps, total: apps.length, ignorados, atualizadaEm: new Date(mtime).toISOString(), erro: null };
     } catch (e) {
       bib = { id, nome: f, url: '', arquivo: 'bibliotecas/' + f, fixa: true, local: true, apps: [], total: 0, ignorados: 0, atualizadaEm: null, erro: 'Arquivo inválido: ' + e.message };
@@ -171,15 +172,18 @@ const locais = () => {
     return bib;
   }).filter(b => b && b.id && b.id !== PROPRIA);
 };
-const semApps = ({ apps, ...b }) => b;
 
 // ---- consultas ----
 const proprios = CATALOGO.map(doCatalogoProprio);
-const bibliotecas = () => [
-  { id: PROPRIA, nome: 'NervOS', url: '', fixa: true, total: proprios.length, atualizadaEm: null, erro: null },
-  ...locais().map(semApps),
-  ...store.ler().map(b => { const c = lerCache(b.id) || {}; return { ...b, total: (c.apps || []).length, ignorados: c.ignorados || 0, atualizadaEm: c.atualizadaEm || null, erro: c.erro || null, carregando: atualizando.has(b.id) }; })
-];
+const bibliotecas = () => {
+  const loc = locais();
+  return [
+    { id: PROPRIA, nome: 'NervOS', url: '', arquivo: ['src/catalogo.js', ...loc.map(b => b.arquivo)].join(', '), fixa: true,
+      total: proprios.length + loc.reduce((s, b) => s + b.total, 0), ignorados: loc.reduce((s, b) => s + b.ignorados, 0),
+      atualizadaEm: null, erro: loc.filter(b => b.erro).map(b => `${b.arquivo}: ${b.erro}`).join(' · ') || null },
+    ...store.ler().map(b => { const c = lerCache(b.id) || {}; return { ...b, total: (c.apps || []).length, ignorados: c.ignorados || 0, atualizadaEm: c.atualizadaEm || null, erro: c.erro || null, carregando: atualizando.has(b.id) }; })
+  ];
+};
 const todos = () => [...proprios, ...locais().flatMap(b => b.apps), ...store.ler().flatMap(b => (lerCache(b.id) || {}).apps || [])];
 const buscarApp = chave => todos().find(a => a.chave === chave);
 
@@ -188,7 +192,7 @@ const adicionar = async (nome, url) => {
   if (!/^https?:\/\/\S+$/i.test(String(url || ''))) throw erro(400, 'Informe uma URL http(s) válida');
   const id = slug(nome);
   if (!id || id === PROPRIA) throw erro(400, 'Dê um nome para a biblioteca');
-  if (store.ler().some(b => b.id === id) || locais().some(b => b.id === id)) throw erro(409, 'Já existe uma biblioteca com esse nome');
+  if (store.ler().some(b => b.id === id) || locais().some(b => b.id === id)) throw erro(409, 'Já existe uma biblioteca (ou arquivo em bibliotecas/) com esse nome');
   if (store.ler().some(b => b.url === url)) throw erro(409, 'Essa URL já foi importada');
   const bib = { id, nome, url };
   const c = await atualizar(bib);   // so salva se baixar e tiver apps
@@ -200,7 +204,6 @@ const adicionar = async (nome, url) => {
 
 const remover = id => {
   if (id === PROPRIA) throw erro(403, 'A biblioteca do NervOS não pode ser removida');
-  if (locais().some(b => b.id === id)) throw erro(403, 'Biblioteca local: apague o arquivo dela na pasta bibliotecas/');
   store.atualizar(l => { const i = l.findIndex(b => b.id === id); if (i < 0) throw erro(404, 'Biblioteca não encontrada'); l.splice(i, 1); });
   cache.delete(id); fs.rmSync(arqCache(id), { force: true });
 };

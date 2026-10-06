@@ -38,6 +38,8 @@ module.exports = {
   ARQ_ATIVIDADES: path.join(RAIZ, 'atividades.json'),
   ARQ_TAREFAS: path.join(RAIZ, 'tarefas.json'),
   ARQ_HISTORICO: path.join(RAIZ, 'historico.json'),
+  ARQ_LIXEIRA: path.join(RAIZ, 'lixeira.json'),
+  ARQ_ATALHOS: path.join(RAIZ, 'atalhos.json'),
   DIR_CACHE: path.join(RAIZ, 'cache'),
   DIR_BIBLIOTECAS: path.join(RAIZ, 'bibliotecas'),
   SESSAO_HORAS: Number(process.env.SESSAO_HORAS) || 12

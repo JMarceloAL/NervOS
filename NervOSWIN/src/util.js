@@ -32,6 +32,9 @@ const real = p => {
 const semPontoFinal = p => p.split(path.sep).map(s => s.replace(/[. ]+$/, '') || s).join(path.sep);
 const formas = p => [...new Set([p, semPontoFinal(p), real(p)])];
 const MSG_PROTEGIDA = 'A pasta do NervOS só pode ser acessada pelo Administrador';
+// lixeira do NervOS (uma pasta oculta na raiz de cada disco): so pela tela Lixeira, nunca pelo navegador de arquivos
+const LIXEIRA = '.nervos-lixeira';
+const naLixeira = p => String(p).split(/[\\/]/).some(s => s.toLowerCase() === LIXEIRA);
 // p esta dentro de uma pasta protegida?
 const protegido = (p, user) => !!user.protegidas.length && formas(p).some(f => user.protegidas.some(b => dentroDe(f, b)));
 // p e uma pasta protegida ou contem uma (ex.: D:\Server contem D:\Server\NervOS)?
@@ -46,8 +49,9 @@ const seguro = (p, user) => {
   if (r.indexOf(':', 2) >= 0) throw erro(400, 'Caminho inválido');   // fluxos alternativos do NTFS (arquivo::$DATA)
   if (!user.pastas.some(b => dentroDe(r, b))) throw erro(403, 'Pasta não liberada para o seu perfil');
   if (protegido(r, user)) throw erro(403, MSG_PROTEGIDA);
+  if (naLixeira(r)) throw erro(403, 'A lixeira só pode ser aberta pelo botão Lixeira da aba Arquivos');
   return r;
 };
 const ehRaiz = (p, raizes) => raizes.some(b => path.relative(b, p) === '');
 
-module.exports = { erro, rota, dentroDe, seguro, ehRaiz, protegido, contemProtegida, semProtegida };
+module.exports = { erro, rota, dentroDe, seguro, ehRaiz, protegido, contemProtegida, semProtegida, LIXEIRA, naLixeira };

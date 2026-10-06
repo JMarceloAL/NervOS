@@ -16,6 +16,9 @@ function iniciar() {
   const atividades = require('./src/atividades');
   const historico = require('./src/historico');
   const tarefas = require('./src/tarefas');
+  const lixeira = require('./src/lixeira');
+  const eventos = require('./src/eventos');
+  const terminal = require('./src/terminal');
   const usuarios = require('./src/rotas/usuarios');
   const projetos = require('./src/rotas/projetos');
 
@@ -25,13 +28,15 @@ function iniciar() {
     res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'no-referrer' });
     next();
   });
-  // o upload chega como stream bruto; o resto da API e JSON
-  app.use(express.json({ limit: '5mb', type: r => !r.url.startsWith('/api/upload') && /json/.test(r.headers['content-type'] || '') }));
+  // o upload chega como stream bruto; a restauracao da configuracao tem leitor proprio (maior, so depois do login);
+  // o resto da API e JSON
+  app.use(express.json({ limit: '5mb', type: r => !r.url.startsWith('/api/upload') && !r.url.startsWith('/api/sistema/configuracao') && /json/.test(r.headers['content-type'] || '') }));
 
   // ---- API ----
   app.use('/api', usuarios.publico);   // login
   app.use('/api', auth.autenticar);    // tudo abaixo exige login
   app.use('/api', atividades.middleware);   // req.atividade(): registra quem fez o que (so se der certo)
+  app.get('/api/eventos', eventos.painel);  // tempo real (SSE); cada aviso so vai para quem tem a permissao dele
   app.use('/api', usuarios.router);
   app.use('/api', require('./src/rotas/monitor'));
   app.use('/api', require('./src/rotas/containers'));
@@ -41,6 +46,8 @@ function iniciar() {
   app.use('/api', require('./src/rotas/arquivos'));
   app.use('/api', require('./src/rotas/sistema'));
   app.use('/api', require('./src/rotas/tarefas'));
+  app.use('/api', require('./src/rotas/recursos'));
+  app.use('/api', require('./src/rotas/atalhos'));
   app.use('/api', (req, res) => res.status(404).json({ erro: 'Rota não encontrada' }));
   // JSON invalido no corpo e outros erros que escaparam das rotas
   app.use((e, req, res, next) => {
@@ -63,9 +70,10 @@ function iniciar() {
   // ao fechar: encerra os apps locais (para nao deixar portas presas) e salva as sessoes.
   // O estado ligado/desligado de cada app continua salvo e e restaurado na proxima abertura.
   sistema.aoDesligar(() => apps.pararTodos());
-  sistema.aoDesligar(() => auth.salvarSessoes());
-  sistema.aoDesligar(() => historico.salvar());
-  sistema.aoDesligar(() => atividades.gravarAgora());
+  sistema.aoDesligar(() => require('./src/terminal-sistema').encerrarTodos());   // nao deixa PowerShell orfao
+  sistema.aoSalvar(() => auth.salvarSessoes());   // tambem antes de reiniciar o Windows por uma tarefa
+  sistema.aoSalvar(() => historico.salvar());
+  sistema.aoSalvar(() => atividades.gravarAgora());
   ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'].forEach(s => process.on(s, () => sistema.sair(0, s)));
 
   // num reinicio o NervOS antigo pode ainda estar soltando a porta: tenta por ate 15 s.
@@ -80,6 +88,12 @@ function iniciar() {
       estados.reconciliarQuandoDockerAbrir();  // containers ligados/desligados como o usuario deixou
       historico.iniciar();                     // pontos para os graficos
       tarefas.iniciarRelogio();                // tarefas agendadas
+      lixeira.iniciarLimpeza();                // apaga de vez o que esta na lixeira ha mais de N dias
+    });
+    // terminal dos containers (WebSocket); outros pedidos de upgrade sao descartados
+    servidor.on('upgrade', (req, socket) => {
+      socket.on('error', () => { });
+      terminal.conectar(req, socket).then(ok => { if (!ok) socket.destroy(); }, e => { console.error('[NervOS] terminal:', e.message); socket.destroy(); });
     });
     servidor.on('error', e => {
       if (e.code === 'EADDRINUSE' && ++tentativas <= 15) return setTimeout(ouvir, 1000);

@@ -8,6 +8,7 @@ if (location.hash.startsWith('#t=')) {
 const $ = s => document.querySelector(s);
 const ABAS = [
     { k: 'inicio', nome: 'Início' },
+    { k: 'atalhos', nome: 'Meus apps', perm: 'atalhos.ver' },
     { k: 'apps', nome: 'Containers', perm: 'containers.ver' },
     { k: 'loja', nome: 'Loja', perm: 'loja.instalar' },
     { k: 'projetos', nome: 'Projetos', perm: 'projetos.ver' },
@@ -66,8 +67,58 @@ async function sair(avisarServidor = true) {
 async function iniciar() {
     try { ME = await api('/api/me'); }
     catch (e) { if (e) $('#m').innerHTML = `<div class=card><p>${esc(e.message)}</p></div>`; return; }
+    if (ME.trocarSenha) return telaTrocarSenha();
     montarNav();
-    ir('inicio');
+    conectarEventos();
+    // quem so usa os apps (sem status, containers nem projetos) cai direto em Meus apps
+    ir(pode('atalhos.ver') && !pode('monitor.ver') && !pode('containers.ver') && !pode('projetos.ver') ? 'atalhos' : 'inicio');
+}
+
+// ---- troca de senha obrigatoria (usuario novo ou senha redefinida pelo administrador) ----
+function telaTrocarSenha() {
+    const u = $('#usuario-atual');
+    if (u) u.innerHTML = `<b>${esc(ME.usuario)}</b><span>${esc(ME.perfil ? ME.perfil.nome : 'sem perfil')}</span>`;
+    $('#nav').innerHTML = '<button onclick="sair()">Sair</button>';
+    $('#m').innerHTML = `
+        <div class="card troca-senha">
+            <h3>Crie a sua senha</h3>
+            <div class="mu">O administrador pediu para você criar uma senha nova antes de usar o painel. Só você vai saber a senha nova.</div>
+            <label class="mu">Senha atual (a que você recebeu)</label><input id="ts-atual" type="password" autocomplete="current-password">
+            <label class="mu">Nova senha (mínimo 6 caracteres)</label><input id="ts-nova" type="password" autocomplete="new-password">
+            <label class="mu">Repita a nova senha</label><input id="ts-rep" type="password" autocomplete="new-password">
+            <button class="btn p" onclick="salvarSenhaObrigatoria(this)">Salvar e entrar</button>
+            <div id="ts-erro" class="erro-txt" style="min-height:20px;margin-top:8px;"></div>
+        </div>`;
+    $('#m').querySelectorAll('input').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') salvarSenhaObrigatoria(); }));
+    $('#ts-atual').focus();
+}
+async function salvarSenhaObrigatoria(b) {
+    const erro = $('#ts-erro');
+    try {
+        if ($('#ts-nova').value !== $('#ts-rep').value) throw new Error('As senhas novas não conferem');
+        if (b) b.disabled = true;
+        await api('/api/me/senha', { method: 'POST', body: JSON.stringify({ atual: $('#ts-atual').value, nova: $('#ts-nova').value }) });
+        iniciar();
+    } catch (e) { if (e && erro) erro.textContent = e.message; if (b) b.disabled = false; }
+}
+
+// ---- tempo real (SSE): o servidor avisa quando algo muda; sem ele, a tela volta a perguntar a cada 4 s ----
+let EVENTOS = null, EVENTOS_OK = false, AO_VIVO_TIMER = null;
+function conectarEventos() {
+    if (!window.EventSource || EVENTOS) return;
+    const es = EVENTOS = new EventSource('/api/eventos?token=' + encodeURIComponent(T));
+    es.addEventListener('pronto', () => { EVENTOS_OK = true; });
+    es.onerror = () => {
+        EVENTOS_OK = false;
+        if (es.readyState === 2) { EVENTOS = null; setTimeout(conectarEventos, 15000); }   // fechou de vez (ex.: reinicio): tenta de novo
+    };
+    es.addEventListener('stats', e => { if (aba === 'inicio' && $('#ini-status')) desenharStatus(JSON.parse(e.data)); });
+    ['containers', 'projetos'].forEach(t => es.addEventListener(t, () => {
+        if (!['inicio', 'apps', 'projetos', 'atalhos'].includes(aba)) return;
+        clearTimeout(AO_VIVO_TIMER);
+        AO_VIVO_TIMER = setTimeout(() => { if (!renderizando && !document.querySelector('.modal-bg')) render(); }, 300);
+    }));
+    es.addEventListener('historico', () => { if (aba === 'graficos') carregarGraficos(); });
 }
 
 function montarNav() {
@@ -87,13 +138,30 @@ async function atualizarSessao() {
     ir(a && (!a.perm || pode(a.perm)) ? aba : 'inicio');
 }
 
+// menu recolhivel do celular (no computador o botao fica escondido pelo CSS)
+function alternarMenu(abrir) {
+    const app = $('#app'); if (!app) return;
+    abrir = abrir ?? !app.classList.contains('menu-aberto');
+    app.classList.toggle('menu-aberto', abrir);
+    const b = $('#menu-btn'); if (b) { b.textContent = abrir ? '✕' : '☰'; b.setAttribute('aria-expanded', abrir); }
+}
+if (isPainelPage) {
+    $('#nav').addEventListener('click', e => { if (e.target.closest('button')) alternarMenu(false); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') alternarMenu(false); });
+}
+
 function ir(k) {
     aba = k;
     clearInterval(timer);
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
+    const t = $('#aba-atual'), a = ABAS.find(x => x.k === k); if (t) t.textContent = a ? a.nome : '';
     const m = $('#m'); if (m) { m.classList.remove('ent'); void m.offsetWidth; m.classList.add('ent'); }   // revela o conteudo so ao trocar de aba
     render();
-    if (k === 'inicio' || k === 'apps') timer = setInterval(() => { if (!renderizando && !document.querySelector('.modal-bg')) render(); }, 4000);
+    // com o tempo real ligado, so redesenha a cada 30 s (o texto "Up 5 minutes" muda sozinho); sem ele, a cada 4 s
+    if (['inicio', 'apps', 'atalhos'].includes(k)) timer = setInterval(() => {
+        if (EVENTOS_OK && Date.now() - ULTIMO_RENDER < (k === 'atalhos' ? 15000 : 30000)) return;
+        if (!renderizando && !document.querySelector('.modal-bg')) render();
+    }, 4000);
 }
 
 // botoes "Abrir" de um container: usa a porta web marcada no catalogo (ex.: 8443:https) ou as primeiras portas TCP
@@ -123,6 +191,7 @@ const botoesContainer = (c, completo) => {
         ? `<button class=btn onclick="acao('${c.id}','restart')">Reiniciar</button><button class=btn onclick="acao('${c.id}','stop')">Parar</button>${completo ? `<button class=btn onclick="acao('${c.id}','reset')">Reset</button>` : ''}`
         : `<button class="btn p" onclick="acao('${c.id}','start')">Iniciar</button>`) : '')
         + `<button class=btn onclick="logs('${c.id}')">Logs</button>`
+        + (on && pode('containers.terminal') ? `<button class=btn onclick="modalTerminal('${c.id}', ${q(c.nome)})" title="Rodar comandos dentro do container">Terminal</button>` : '')
         + (completo && c.atualizavel && pode('containers.atualizar') ? `<button class="btn ${c.atualizacao ? 'p' : ''}" onclick="confirmarAtualizacao('${c.id}', ${q(c.nome)})">Atualizar</button>` : '')
         + (completo && pode('containers.remover') ? `<button class="btn d" onclick="removerContainer('${c.id}', ${q(c.nome)})">Remover</button>` : '');
 };
@@ -234,6 +303,42 @@ const cartaoDisco = d => {
     </div>`;
 };
 
+// temperatura: laranja a partir de 70 °C, vermelho a partir de 85 °C
+const corTemp = t => t >= 85 ? 'quente' : t >= 70 ? 'morno' : '';
+const chipTemp = (nome, t) => `<span class="temp ${corTemp(t)}" title="${esc(nome)}"><span class="linha1">${esc(nome)}</span><b>${Math.round(t)} °C</b></span>`;
+const SMART = { ok: ['OK', ''], falha: ['FALHA PREVISTA', 'offline'], desconhecido: ['sem dados', 'neutro'] };
+const cartaoFisico = d => {
+    const [txt, cls] = SMART[d.smart] || SMART.desconhecido;
+    return `<div class="disco ${d.smart === 'falha' ? 'cheio' : ''}">
+        <div class="disco-topo"><b title="${esc(d.nome)}">${esc(d.nome)}</b><span class="status-pill ${cls}" title="Estado S.M.A.R.T. informado pelo disco">${txt}</span></div>
+        <div class="mu">${esc([d.tipo, d.interface].filter(Boolean).join(' · '))}${d.tamanho ? ' · ' + gb(d.tamanho) : ''}</div>
+        <div class="mu">${d.temp ? `<span class="${corTemp(d.temp) ? 'erro-txt' : ''}">${Math.round(d.temp)} °C</span>` : ''}${d.temp && d.horas != null ? ' · ' : ''}${d.horas != null ? `${Number(d.horas).toLocaleString('pt-BR')} h ligado` : ''}</div>
+        ${d.smart === 'falha' ? '<div class="erro-txt" style="font-size:13px;">O disco avisa que pode falhar: faça backup e troque.</div>' : ''}
+    </div>`;
+};
+// bloco "Status do sistema" do Inicio (chega pelo tempo real a cada 3 s ou pela rota /api/stats)
+function desenharStatus(s) {
+    const el = $('#ini-status'); if (!el) return;
+    const ram = (s.ram.usado / s.ram.total * 100) || 0;
+    const ds = [...s.discos].sort((a, b) => String(a.ponto).localeCompare(String(b.ponto)));
+    const temps = [
+        s.cpu.temp ? ['CPU', s.cpu.temp] : null,
+        ...(s.gpus || []).filter(g => g.temp).map(g => [g.nome || 'GPU', g.temp]),
+        ...(s.fisicos || []).filter(d => d.temp).map(d => [d.nome, d.temp])
+    ].filter(Boolean);
+    const fisicos = s.fisicos || [];
+    el.innerHTML = `
+        <div class="stat-grid">
+            <div><div class=mu>CPU</div><div class=big>${s.cpu.uso.toFixed(0)}%</div>${bar(s.cpu.uso)}<div class=mu>${s.cpu.temp ? Math.round(s.cpu.temp) + ' °C' : 'Temperatura indisponível'}</div></div>
+            <div><div class=mu>Memória</div><div class=big>${ram.toFixed(0)}%</div>${bar(ram)}<div class=mu>${gb(s.ram.usado)} de ${gb(s.ram.total)}</div></div>
+        </div>
+        <div class="sec">Temperaturas</div>
+        ${temps.length ? `<div class="temps">${temps.map(([n, t]) => chipTemp(n, t)).join('')}</div>`
+            : '<div class="mu">O Windows não informou nenhuma temperatura. Abrir o NervOS como administrador ou instalar o <code>smartmontools</code> (para os discos) costuma resolver.</div>'}
+        ${ds.length ? `<div class="sec">Discos <span class="mu">${ds.length}</span></div><div class="discos-grid">${ds.map(cartaoDisco).join('')}</div>` : ''}
+        ${fisicos.length ? `<div class="sec">Saúde dos discos <span class="mu">S.M.A.R.T., atualizado a cada 5 min</span></div><div class="discos-grid">${fisicos.map(cartaoFisico).join('')}</div>` : ''}`;
+}
+
 // ---- Docker Desktop ausente ou fechado: aviso com a acao certa ----
 let DOCKER = null;   // ultimo status conhecido { instalado, rodando, abrindo, podeAbrir, versao, download }
 async function statusDocker(atualizar) {
@@ -308,9 +413,10 @@ function mostrarAvisosDocker() {
     });
 }
 
-let renderizando = false;
+let renderizando = false, ULTIMO_RENDER = 0;
 async function render() {
     renderizando = true;
+    ULTIMO_RENDER = Date.now();
     try {
         await V[aba]();
     } catch (e) {
@@ -336,16 +442,7 @@ const V = {
             if (!partes.length) partes.push(`<div class=card><h3>Bem-vindo, ${esc(ME.usuario)}</h3><div class=mu>Seu perfil ainda não tem permissões. Peça a um administrador para liberar o que você precisa.</div></div>`);
             $('#m').innerHTML = `<div id="ini" style="display:grid;gap:18px;">${partes.join('')}</div>`;
         }
-        if (s) {
-            const ram = (s.ram.usado / s.ram.total * 100) || 0;
-            const ds = [...s.discos].sort((a, b) => String(a.ponto).localeCompare(String(b.ponto)));
-            $('#ini-status').innerHTML = `
-                <div class="stat-grid">
-                    <div><div class=mu>CPU</div><div class=big>${s.cpu.uso.toFixed(0)}%</div>${bar(s.cpu.uso)}<div class=mu>${s.cpu.temp ? s.cpu.temp + ' °C' : 'Temperatura indisponível'}</div></div>
-                    <div><div class=mu>Memória</div><div class=big>${ram.toFixed(0)}%</div>${bar(ram)}<div class=mu>${gb(s.ram.usado)} de ${gb(s.ram.total)}</div></div>
-                </div>
-                ${ds.length ? `<div class="sec">Discos <span class="mu">${ds.length}</span></div><div class="discos-grid">${ds.map(cartaoDisco).join('')}</div>` : ''}`;
-        }
+        if (s) desenharStatus(s);
         if (apps) { DADOS.sis = apps.filter(p => p.tipo === 'local'); desenharLista('sis'); }
         if (dockerApps && dockerApps.erroDocker) { await statusDocker(); mostrarAvisosDocker(); }
         else if (dockerApps) { DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker(); DADOS.dk = dockerApps; desenharLista('dk'); }
@@ -353,7 +450,7 @@ const V = {
     async apps() {
         let l = null, falha = null;
         try { l = await api('/api/containers'); } catch (e) { if (!ehErroDocker(e)) throw e; falha = e; }
-        if (!$('#cont')) $('#m').innerHTML = `<div id="cont" class="card" style="min-width:0;"><div class="secao-topo"><h3>Containers</h3>${barraFiltro('cont')}<button class="btn" style="margin:0;" onclick="verificarAtualizacoes(this)" title="Procura versões novas das imagens (também é feito sozinho a cada 6 h)">Verificar atualizações</button></div>${areaLista('cont')}</div>`;
+        if (!$('#cont')) $('#m').innerHTML = `<div id="cont" class="card" style="min-width:0;"><div class="secao-topo"><h3>Containers</h3>${barraFiltro('cont')}<button class="btn" style="margin:0;" onclick="verificarAtualizacoes(this)" title="Procura versões novas das imagens (também é feito sozinho a cada 6 h)">Verificar atualizações</button>${ME.todosApps ? '<button class="btn" style="margin:0;" onclick="modalRecursos()" title="Espaço usado pelo Docker: imagens, volumes e redes">Imagens e volumes</button>' : ''}</div>${areaLista('cont')}</div>`;
         if (falha) { await statusDocker(); mostrarAvisosDocker(); return; }
         DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker();
         DADOS.cont = l; desenharLista('cont');
@@ -421,7 +518,7 @@ const V = {
         const j = await api('/api/arquivos?p=' + encodeURIComponent(p));
         AR = j.caminho;
         if (!j.caminho) {   // raiz: discos (com uso) e pastas liberadas para o perfil
-            $('#m').innerHTML = `<div class=card><h3>Discos e pastas</h3>${j.itens.length ? `<div class="discos-grid">${j.itens.map(i => {
+            $('#m').innerHTML = `<div class=card><div class="topo"><h3>Discos e pastas</h3>${pode('arquivos.apagar') ? '<button class="btn" style="margin:0;" onclick="modalLixeira()">🗑 Lixeira</button>' : ''}</div>${j.itens.length ? `<div class="discos-grid">${j.itens.map(i => {
                 const d = i.disco, pct = d && d.total ? (d.usado / d.total * 100) : null;
                 return `<a class="disco disco-link ${pct >= 90 ? 'cheio' : ''}" onclick="V.arquivos(${q(i.caminho)})">
                     <div class="disco-topo"><b>${d ? '💽' : '📁'} ${esc(i.nome)}</b><span class="mu">${esc(d && d.rotulo || '')}</span>${pct !== null ? `<span class="pct">${pct.toFixed(0)}%</span>` : ''}</div>
@@ -437,6 +534,7 @@ const V = {
 <div class=row><a onclick="V.arquivos(${q(j.pai)})">⬆ Voltar</a><span class="arq-acoes">
     <button class=btn onclick="baixarZip(${q(j.caminho)})" title="Baixa esta pasta inteira compactada">⬇ Baixar pasta (.zip)</button>
     ${ed ? `<button class=btn onclick="novaPasta()">Nova pasta</button><label class="btn p">⬆ Enviar arquivos<input type=file multiple hidden onchange="enviar(this)"></label>` : ''}
+    ${ap ? '<button class=btn onclick="modalLixeira()" title="Itens apagados pelo painel">🗑 Lixeira</button>' : ''}
 </span></div>
 ${ed ? '<div class="mu dica-arrastar">Dica: arraste arquivos do seu computador para esta janela para enviar.</div>' : ''}
 ${j.itens.map(i => `<div class=row><a onclick="${i.pasta ? `V.arquivos(${q(i.caminho)})` : `abrirArquivo(${q(i.caminho)})`}" title="${i.pasta ? 'Abrir pasta' : 'Pré-visualizar'}">${icone(i)} ${esc(i.nome)}</a><span class="mu arq-icones">${i.pasta ? `<a title="Baixar como .zip" onclick="baixarZip(${q(i.caminho)})">⬇</a>` : `${tamanho(i.tam)} <a title="Baixar" onclick="baixar(${q(i.caminho)})">⬇</a> <a title="${ed ? 'Editar texto' : 'Ver texto'}" onclick="editar(${q(i.caminho)})">📝</a>`}${ed ? ` <a title="Renomear ou mover" onclick="renomear(${q(i.caminho)})">✏️</a> <a title="Copiar" onclick="copiar(${q(i.caminho)})">⧉</a>` : ''}${ap ? ` <a title="Apagar" onclick="apagar(${q(i.caminho)})">🗑</a>` : ''}</span></div>`).join('') || '<div class=mu style="padding:8px 6px;">Pasta vazia.</div>'}</div>`;
@@ -451,13 +549,14 @@ ${j.itens.map(i => `<div class=row><a onclick="${i.pasta ? `V.arquivos(${q(i.cam
                     <div class="topo"><h3 style="margin:0;">Usuários</h3><button class="btn p" style="margin:0;" onclick="modalUsuario()">Novo usuário</button></div>
                     <div class="tabela-wrap" style="margin-top:12px;">
                         <table class="tabela">
-                            <thead><tr><th>Usuário</th><th>Perfil</th><th>Situação</th><th>Último acesso</th><th></th></tr></thead>
+                            <thead><tr><th>Usuário</th><th>Perfil</th><th>Situação</th><th>Último acesso</th><th class="num">Aparelhos</th><th></th></tr></thead>
                             <tbody>${us.map(u => `
                                 <tr>
-                                    <td>${esc(u.usuario)}${u.usuario === ME.usuario ? ' <span class="tag">você</span>' : ''}</td>
+                                    <td>${esc(u.usuario)}${u.usuario === ME.usuario ? ' <span class="tag">você</span>' : ''}${u.trocarSenha ? ' <span class="tag" title="Precisa criar uma senha nova no próximo acesso">trocar senha</span>' : ''}</td>
                                     <td>${esc(nomePerfil(u.perfil))}</td>
                                     <td>${u.ativo ? '<span class="status-pill" style="margin:0;">ativo</span>' : '<span class="status-pill offline" style="margin:0;">desativado</span>'}</td>
                                     <td class="mu">${u.ultimoAcesso ? new Date(u.ultimoAcesso).toLocaleString('pt-BR') : 'nunca entrou'}</td>
+                                    <td class="num">${u.sessoes ? `<a class="link" onclick="modalSessoes(${q(u.usuario)})" title="Ver e desconectar os aparelhos">${u.sessoes} conectado${u.sessoes === 1 ? '' : 's'}</a>` : '<span class="mu">nenhum</span>'}</td>
                                     <td class="acao"><button class="btn" onclick="modalUsuario(${q(u.usuario)})">Editar</button>${u.usuario === ME.usuario ? '' : ` <button class="btn d" onclick="excluirUsuario(${q(u.usuario)})">Excluir</button>`}</td>
                                 </tr>`).join('')}
                             </tbody>
@@ -522,8 +621,206 @@ function removerContainer(id, nome) {
     });
 }
 
+// ---- imagens, volumes e redes do Docker: espaco usado e limpeza ----
+function fecharRecursos() { const m = document.getElementById('dk-modal'); if (m) m.remove(); }
+function modalRecursos() {
+    fecharRecursos();
+    const bg = document.createElement('div');
+    bg.id = 'dk-modal';
+    bg.className = 'modal-bg';
+    bg.addEventListener('mousedown', e => { if (e.target === bg) fecharRecursos(); });
+    bg.innerHTML = `
+        <div class="modal modal-lg" role="dialog" aria-modal="true">
+            <div class="modal-h"><h3>Docker: imagens, volumes e redes</h3>
+                <div style="display:flex;gap:6px;"><button class="btn" style="margin:0;" onclick="desenharRecursos()">Atualizar</button><button class="btn" style="margin:0;" onclick="fecharRecursos()" title="Fechar">✕</button></div>
+            </div>
+            <div class="modal-b" id="dk-corpo"><div class="mu">Calculando o espaço usado… (pode levar alguns segundos)</div></div>
+        </div>`;
+    document.body.appendChild(bg);
+    desenharRecursos();
+}
+const usadoPor = l => l.length ? l.map(esc).join(', ') : '<span class="tag">sem uso</span>';
+async function desenharRecursos() {
+    const corpo = $('#dk-corpo'); if (!corpo) return;
+    try {
+        const r = await api('/api/docker/recursos');
+        const lim = pode('docker.limpar'), u = r.uso;
+        const semUso = { imagens: r.imagens.filter(i => !i.containers.length), volumes: r.volumes.filter(v => !v.containers.length), redes: r.redes.filter(n => !n.padrao && !n.containers.length) };
+        const somaT = l => l.reduce((s, x) => s + (x.tamanho || 0), 0);
+        corpo.innerHTML = `
+            <div class="stat-grid">
+                <div><div class="mu">Imagens</div><div class="big">${tamanho(u.imagens)}</div><div class="mu">${r.imagens.length} imagens</div></div>
+                <div><div class="mu">Volumes (dados)</div><div class="big">${tamanho(u.volumes)}</div><div class="mu">${r.volumes.length} volumes</div></div>
+                <div><div class="mu">Containers</div><div class="big">${tamanho(u.containers)}</div><div class="mu">camada gravável</div></div>
+                <div><div class="mu">Cache de build</div><div class="big">${tamanho(u.cache)}</div></div>
+            </div>
+            ${lim ? `<div class="sec">Limpar o que não está em uso <span class="mu">nenhum container, nem parado, usa</span></div>
+            <label class="check"><input type="checkbox" class="dk-limpar" value="imagens" checked> <span>Imagens sem container (${semUso.imagens.length}, ${tamanho(somaT(semUso.imagens))}) <span class="mu">são baixadas de novo se precisar</span></span></label>
+            <label class="check"><input type="checkbox" class="dk-limpar" value="cache" checked> <span>Cache de build (${tamanho(u.cache)})</span></label>
+            <label class="check"><input type="checkbox" class="dk-limpar" value="redes" checked> <span>Redes sem container (${semUso.redes.length})</span></label>
+            <label class="check aviso"><input type="checkbox" class="dk-limpar" value="volumes"> <span>Volumes sem container (${semUso.volumes.length}, ${tamanho(somaT(semUso.volumes))}): <b>apaga os dados deles</b> (ex.: mundo de um servidor cujo container foi removido)</span></label>
+            <button class="btn p" onclick="limparDocker(this)">Limpar</button>` : ''}
+            <div id="dk-msg" class="mu" style="min-height:20px;margin-top:6px;"></div>
+            <div class="sec">Imagens <span class="mu">${r.imagens.length}</span></div>
+            <div class="tabela-wrap dk-tabela"><table class="tabela">
+                <thead><tr><th>Imagem</th><th class="num">Tamanho</th><th>Baixada em</th><th>Usada por</th><th></th></tr></thead>
+                <tbody>${r.imagens.map(i => `<tr><td>${i.tags.length ? i.tags.map(esc).join('<br>') : `<span class="mu">sem nome · ${esc(i.curto)}</span>`}</td><td class="num">${tamanho(i.tamanho)}</td><td class="mu">${quando(i.criada)}</td><td>${usadoPor(i.containers)}</td>
+                    <td class="acao">${lim && !i.containers.length ? `<button class="btn d" onclick="apagarRecurso('imagens', ${q(i.id)}, ${q(i.tags[0] || i.curto)}, this)">Apagar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="mu">Nenhuma imagem.</td></tr>'}</tbody>
+            </table></div>
+            <div class="sec">Volumes <span class="mu">${r.volumes.length} · onde ficam os dados dos containers</span></div>
+            <div class="tabela-wrap dk-tabela"><table class="tabela">
+                <thead><tr><th>Volume</th><th class="num">Tamanho</th><th>Usado por</th><th></th></tr></thead>
+                <tbody>${r.volumes.map(v => `<tr><td style="word-break:break-all;">${v.anonimo ? `<span class="mu">anônimo · ${esc(v.nome.slice(0, 12))}</span>` : esc(v.nome)}</td><td class="num">${v.tamanho == null ? '—' : tamanho(v.tamanho)}</td><td>${usadoPor(v.containers)}</td>
+                    <td class="acao">${lim && !v.containers.length ? `<button class="btn d" onclick="apagarRecurso('volumes', ${q(v.nome)}, ${q(v.nome)}, this)">Apagar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="mu">Nenhum volume.</td></tr>'}</tbody>
+            </table></div>
+            <div class="sec">Redes <span class="mu">${r.redes.length}</span></div>
+            <div class="tabela-wrap dk-tabela"><table class="tabela">
+                <thead><tr><th>Rede</th><th>Tipo</th><th>Containers</th><th></th></tr></thead>
+                <tbody>${r.redes.map(n => `<tr><td>${esc(n.nome)}${n.padrao ? ' <span class="tag">padrão</span>' : ''}</td><td class="mu">${esc(n.driver)}</td><td>${n.padrao && !n.containers.length ? '<span class="mu">—</span>' : usadoPor(n.containers)}</td>
+                    <td class="acao">${lim && !n.padrao && !n.containers.length ? `<button class="btn d" onclick="apagarRecurso('redes', ${q(n.id)}, ${q(n.nome)}, this)">Apagar</button>` : ''}</td></tr>`).join('')}</tbody>
+            </table></div>`;
+    } catch (e) { if (e) corpo.innerHTML = `${ehErroDocker(e) ? avisoDocker(await statusDocker()) : ''}<div class=mu>${esc(e.message)}</div>`; }
+}
+async function limparDocker(b) {
+    const o = {};
+    document.querySelectorAll('#dk-modal .dk-limpar:checked').forEach(i => { o[i.value] = true; });
+    if (!Object.keys(o).length) return;
+    if (o.volumes && !confirm('Os volumes sem container serão apagados COM OS DADOS. Continuar?')) return;
+    b.disabled = true; b.textContent = 'Limpando…';
+    try {
+        const r = await api('/api/docker/recursos/limpar', { method: 'POST', body: JSON.stringify(o) });
+        await desenharRecursos();
+        const m = $('#dk-msg'); if (m) m.innerHTML = `<span class="ok-txt">✔ ${tamanho(r.liberado)} liberados</span> · ${r.imagens} imagens, ${r.volumes} volumes, ${r.redes} redes apagadas`;
+    } catch (e) { if (e && $('#dk-msg')) $('#dk-msg').innerHTML = `<span class="erro-txt">${esc(e.message)}</span>`; b.disabled = false; b.textContent = 'Limpar'; }
+}
+async function apagarRecurso(tipo, id, nome, b) {
+    if (!confirm(tipo === 'volumes' ? `Apagar o volume "${nome}" e TODOS os dados dele?` : `Apagar ${tipo === 'imagens' ? 'a imagem' : 'a rede'} "${nome}"?`)) return;
+    b.disabled = true;
+    try { await api(`/api/docker/recursos/${tipo}/${encodeURIComponent(id)}`, { method: 'DELETE' }); await desenharRecursos(); }
+    catch (e) { if (e && $('#dk-msg')) $('#dk-msg').innerHTML = `<span class="erro-txt">${esc(e.message)}</span>`; b.disabled = false; }
+}
+
+// ---- terminal do container (WebSocket + docker exec) ----
+// modo linha: digita o comando e Enter. A saida tem as cores e movimentos de cursor removidos,
+// entao programas de tela cheia (vim, top, nano) nao funcionam aqui.
+let TERM = null;
+const TERM_MAX = 200000;
+function fecharTerminal() {
+    if (TERM) { try { TERM.sock.close(); } catch { } TERM = null; }
+    const m = document.getElementById('term-modal'); if (m) m.remove();
+}
+// tira as sequencias de escape (cores, titulo da janela, cursor) que o shell manda
+const limparAnsi = s => s
+    .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]/g, '')
+    .replace(/\x1b[()*+][A-Za-z0-9]/g, '')
+    .replace(/\x1b[=>78DEHMc]/g, '');
+function termEscrever(d) {
+    if (!TERM) return;
+    let t = TERM.texto;
+    for (const ch of limparAnsi(d).replace(/\r\n/g, '\n')) {
+        if (ch === '\r') { t = t.slice(0, t.lastIndexOf('\n') + 1); TERM.voltou = true; }   // volta ao inicio da linha
+        else if (ch === '\b') { if (t && !t.endsWith('\n')) t = t.slice(0, -1); }
+        else if (ch === '\n' || ch === '\t' || ch >= ' ') t += ch;
+    }
+    TERM.texto = t.length > TERM_MAX ? t.slice(t.indexOf('\n', t.length - TERM_MAX) + 1) : t;
+    if (!TERM.pendente) TERM.pendente = requestAnimationFrame(() => {
+        if (!TERM) return;
+        TERM.pendente = null;
+        const pre = $('#tm-saida'); if (!pre) return;
+        const fim = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+        pre.textContent = TERM.texto;
+        if (fim) pre.scrollTop = pre.scrollHeight;
+    });
+}
+function termAviso(msg, erro) {
+    const a = $('#tm-aviso'); if (a) { a.textContent = msg; a.className = erro ? 'erro-txt' : 'mu'; }
+    const i = $('#tm-in'); if (i) i.disabled = true;
+}
+function termEnviar(d) { if (TERM && TERM.sock.readyState === 1) TERM.sock.send(JSON.stringify({ t: 'entrada', d })); }
+function termTamanho() {
+    const pre = $('#tm-saida'); if (!pre || !TERM || TERM.sock.readyState !== 1) return;
+    TERM.sock.send(JSON.stringify({ t: 'tamanho', l: Math.floor((pre.clientWidth - 24) / 7.3), a: Math.floor((pre.clientHeight - 24) / 18) }));
+}
+function modalTerminal(id, nome) {
+    abrirTerminal('Terminal: ' + nome, `/api/containers/${encodeURIComponent(id)}/terminal`, false);
+}
+// terminal do Windows (so Administrador): pede a senha de novo antes de abrir
+function terminalWindows(shell, nome) {
+    fecharConfirmar();
+    abrirTerminal(`${nome} do servidor`, '/api/sistema/terminal?shell=' + encodeURIComponent(shell), true);
+}
+function abrirTerminal(titulo, caminho, sistema) {
+    fecharTerminal();
+    const bg = document.createElement('div');
+    bg.id = 'term-modal';
+    bg.className = 'modal-bg';
+    bg.innerHTML = `
+        <div class="modal modal-lg" role="dialog" aria-modal="true">
+            <div class="modal-h">
+                <h3>${esc(titulo)}${sistema ? ' <span class="tag" title="Comandos rodam no Windows com a conta do NervOS">Windows</span>' : ''}</h3>
+                <div style="display:flex;gap:6px;">
+                    <button class="btn" style="margin:0;" onclick="termEnviar('\\x03')" title="${sistema ? 'Interrompe o comando (reabre o shell)' : 'Interrompe o comando que está rodando'}">Ctrl+C</button>
+                    <button class="btn" style="margin:0;" onclick="if(TERM){TERM.texto='';termEscrever('')}">Limpar</button>
+                    <button class="btn" style="margin:0;" onclick="fecharTerminal()" title="Fechar">✕</button>
+                </div>
+            </div>
+            <div class="modal-b"><pre class="log terminal" id="tm-saida"></pre></div>
+            <div class="modal-f">
+                <div class="term-linha"><span class="term-prompt">›</span><input id="tm-in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite um comando e Enter (↑ ↓ = histórico)"></div>
+                <div id="tm-aviso" class="mu">Conectando…</div>
+            </div>
+        </div>`;
+    document.body.appendChild(bg);
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const sock = new WebSocket(`${proto}://${location.host}${caminho}${caminho.includes('?') ? '&' : '?'}token=${encodeURIComponent(T)}`);
+    TERM = { sock, texto: '', hist: [], pos: 0, pendente: null, sistema, senha: false };
+    const meu = TERM;
+    const modoSenha = (liga, msg, erro) => {
+        meu.senha = liga;
+        const i = $('#tm-in'); if (!i) return;
+        i.type = liga ? 'password' : 'text';
+        i.placeholder = liga ? 'Sua senha do NervOS e Enter' : 'Digite um comando e Enter (↑ ↓ = histórico)';
+        i.value = ''; i.disabled = false; i.focus();
+        const a = $('#tm-aviso'); if (a) { a.textContent = msg || ''; a.className = erro ? 'erro-txt' : 'mu'; }
+    };
+    sock.onopen = () => { if (sistema) return; termAviso('', false); const i = $('#tm-in'); if (i) { i.disabled = false; i.focus(); } termTamanho(); };
+    sock.onmessage = e => {
+        if (TERM !== meu) return;
+        let m; try { m = JSON.parse(e.data); } catch { return; }
+        if (m.t === 'saida') { if (!meu.mediu && !sistema) { meu.mediu = true; termTamanho(); } termEscrever(m.d); }
+        else if (m.t === 'senha') modoSenha(true, m.d);
+        else if (m.t === 'senha-errada') modoSenha(true, m.d, true);
+        else if (m.t === 'pronto') modoSenha(false, 'Cuidado: os comandos rodam direto no Windows. Programas que pedem confirmação (S/N) ou abrem janela não funcionam aqui.');
+        else if (m.t === 'erro' || m.t === 'fim') { meu.terminou = true; termAviso(m.d, m.t === 'erro'); }
+    };
+    sock.onclose = () => { if (TERM === meu && !meu.terminou) termAviso('Conexão encerrada.', false); };
+    const i = $('#tm-in');
+    i.disabled = true;
+    i.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && meu.senha) {   // a senha nao vai para o historico nem para a tela
+            sock.send(JSON.stringify({ t: 'senha', d: i.value })); i.value = ''; i.disabled = true;
+        } else if (meu.senha) {
+            return;
+        } else if (e.key === 'Enter') {
+            const v = i.value;
+            if (v.trim() && meu.hist[meu.hist.length - 1] !== v) meu.hist.push(v);
+            meu.pos = meu.hist.length;
+            termEnviar(v + '\r'); i.value = '';
+        } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            meu.pos = Math.max(0, Math.min(meu.hist.length, meu.pos + (e.key === 'ArrowUp' ? -1 : 1)));
+            i.value = meu.hist[meu.pos] || '';
+        } else if (e.ctrlKey && !e.altKey && ['c', 'd', 'l'].includes(e.key.toLowerCase()) && !(e.key.toLowerCase() === 'c' && i.selectionStart !== i.selectionEnd)) {
+            e.preventDefault();
+            if (e.key.toLowerCase() === 'l') { meu.texto = ''; termEscrever(''); } else termEnviar(e.key.toLowerCase() === 'c' ? '\x03' : '\x04');
+        } else if (e.key === 'Tab') { e.preventDefault(); if (!sistema) { termEnviar(i.value + '\t'); i.value = ''; } }   // sem TTY o Windows nao completa com Tab
+    });
+}
+window.addEventListener('resize', () => { clearTimeout(window.TERM_RESIZE); window.TERM_RESIZE = setTimeout(termTamanho, 200); });
+
 async function logs(id) {
-    modalLogs(String(id).slice(0, 12), () => api(`/api/containers/${id}/logs`));
+    modalLogs(String(id).slice(0, 12), () => api(`/api/containers/${id}/logs`), `/api/containers/${id}/logs/ao-vivo`);
 }
 
 // ---- loja ----
@@ -536,7 +833,7 @@ function porPaginaLoja() {
     const trilhas = getComputedStyle(g).gridTemplateColumns;
     const cols = /^[\d.]+px( [\d.]+px)*$/.test(trilhas) ? trilhas.split(' ').length
         : Math.max(1, Math.floor((g.clientWidth + 14) / (250 + 14)));   // 250px = largura minima do card, 14px = espaco
-    return cols * LOJA_LINHAS;
+    return cols * (cols === 1 ? 6 : LOJA_LINHAS);   // no celular (1 coluna) 3 apps por pagina seria pouco
 }
 
 // barra de paginas: ‹ 1 … 4 5 6 … 20 ›
@@ -712,7 +1009,7 @@ async function desenharBibliotecas() {
                 <span style="white-space:nowrap;">${b.fixa ? `<span class="tag">${b.local ? 'arquivo local' : 'embutida'}</span>` : `<button class="btn" onclick="acaoBiblioteca(${q(b.id)},'atualizar',this)">Atualizar</button><button class="btn d" onclick="acaoBiblioteca(${q(b.id)},'remover',this)">Remover</button>`}</span>
             </div>`).join('') + `
             <div class="sec">Importar biblioteca</div>
-            <div class="mu">Cole a URL de um JSON de templates no formato do Portainer (v2 ou v3). Só containers simples são importados; stacks (docker-compose) são ignorados. Também dá para colocar arquivos .json na pasta <code>bibliotecas/</code> do NervOS.</div>
+            <div class="mu">Cole a URL de um JSON de templates no formato do Portainer (v2 ou v3). Só containers simples são importados; stacks (docker-compose) são ignorados. Arquivos .json colocados na pasta <code>bibliotecas/</code> do NervOS entram na biblioteca NervOS.</div>
             <input id="bib-nome" placeholder="Nome (ex.: Meus apps)" autocomplete="off">
             <input id="bib-url" placeholder="https://.../templates.json" autocomplete="off">
             <button class="btn p" onclick="importarBiblioteca(this)">Importar</button>
@@ -786,7 +1083,7 @@ function fecharSelectorApps() {
     if (m) m.remove();
 }
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.getElementById('confirm-modal')) return fecharConfirmar(); fecharBibliotecas(); fecharSelectorApps(); fecharModalLogs(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.getElementById('confirm-modal')) return fecharConfirmar(); fecharBibliotecas(); fecharSelectorApps(); fecharModalLogs(); fecharLixeira(); fecharRecursos(); fecharTerminal(); } });
 
 async function navegarApps(p) {
     try {
@@ -990,7 +1287,7 @@ function removerProjeto(nome) {
 }
 
 function logsProjeto(nome) {
-    modalLogs(nome, () => api(`/api/projetos/${encodeURIComponent(nome)}/logs`));
+    modalLogs(nome, () => api(`/api/projetos/${encodeURIComponent(nome)}/logs`), `/api/projetos/${encodeURIComponent(nome)}/logs/ao-vivo`);
 }
 
 // ---- usuários e perfis ----
@@ -1007,12 +1304,13 @@ function modalUsuario(usuario) {
         <input id="us-nome" value="${esc(u ? u.usuario : '')}" ${u ? 'disabled' : ''} placeholder="ex.: joao" autocomplete="off">
         <label class="mu">Perfil</label>
         <select id="us-perfil" class="campo">${PERFIS.map(p => `<option value="${esc(p.id)}" ${(u ? u.perfil : padrao) === p.id ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</select>
-        <label class="mu">${u ? 'Nova senha (deixe vazio para manter a atual)' : 'Senha (mínimo 6 caracteres)'}</label>
+        <label class="mu">${u ? 'Nova senha (deixe vazio para manter a atual)' : 'Senha inicial (mínimo 6 caracteres)'}</label>
         <input id="us-senha" type="password" autocomplete="new-password">
+        ${eu ? '' : `<label class="check"><input id="us-trocar" type="checkbox" checked> ${u ? 'Se trocar a senha: pedir para a pessoa criar a dela no próximo acesso' : 'Pedir para a pessoa criar a própria senha no primeiro acesso'}</label>`}
         <label class="check"><input id="us-ativo" type="checkbox" ${!u || u.ativo ? 'checked' : ''} ${eu ? 'disabled' : ''}> Conta ativa (pode entrar no painel)</label>
         ${eu ? '<div class="mu">Esta é a sua conta: se tirar seu próprio acesso de administrador, você perde esta tela.</div>' : ''}`,
         'Salvar', async () => {
-            const corpo = { perfil: $('#us-perfil').value, ativo: $('#us-ativo').checked };
+            const corpo = { perfil: $('#us-perfil').value, ativo: $('#us-ativo').checked, trocarSenha: !!($('#us-trocar') || {}).checked };
             if ($('#us-senha').value) corpo.senha = $('#us-senha').value;
             if (u) await api('/api/usuarios/' + encodeURIComponent(u.usuario), { method: 'PUT', body: JSON.stringify(corpo) });
             else await api('/api/usuarios', { method: 'POST', body: JSON.stringify({ ...corpo, usuario: $('#us-nome').value, senha: $('#us-senha').value }) });
@@ -1123,6 +1421,7 @@ async function modalSistema() {
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
             <span><b>${esc(ME.usuario)}</b> <span class="mu">· ${esc(ME.perfil ? ME.perfil.nome : 'sem perfil')}</span></span>
             <button class="btn" style="margin:0;" onclick="minhaSenha()">Trocar minha senha</button>
+            <button class="btn" style="margin:0;" onclick="modalSessoes()">Aparelhos conectados</button>
         </div>`;
     if (!pode('sistema.gerenciar')) return modalConfirmar('Sistema', conta, null, null, 'modal-sm');
     let s;
@@ -1160,8 +1459,93 @@ async function modalSistema() {
         </div>
         <div class="sec">Estado lembrado <span class="mu">o que você deixou ligado volta ligado; o que deixou desligado continua desligado</span></div>
         <div class="mu" style="margin-bottom:4px;">Apps do sistema</div><div>${lista(s.apps)}</div>
-        <div class="mu" style="margin:8px 0 4px;">Containers (alterados pelo NervOS)</div><div>${lista(s.containers)}</div>`,
+        <div class="mu" style="margin:8px 0 4px;">Containers (alterados pelo NervOS)</div><div>${lista(s.containers)}</div>
+        ${ME.perfil && ME.perfil.id === 'admin' && (s.shells || []).length ? `
+        <div class="sec">Terminal do Windows <span class="mu">só Administrador · pede a sua senha de novo</span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">${s.shells.map(sh => `<button class="btn" style="margin:0;" onclick="terminalWindows(${q(sh.id)}, ${q(sh.nome)})">${esc(sh.nome)}</button>`).join('')}</div>
+        <div class="mu">Comandos rodam no servidor com a conta que abriu o NervOS, sem passar pelas proteções do painel. Use só quando precisar.</div>` : ''}
+        ${ME.perfil && ME.perfil.id === 'admin' ? `
+        <div class="sec">Configuração do NervOS <span class="mu">usuários, perfis, projetos, bibliotecas, tarefas e ajustes num arquivo só</span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn" style="margin:0;" onclick="baixarConfiguracao()">⬇ Baixar backup da configuração</button>
+            <label class="btn" style="margin:0;">⬆ Restaurar de um arquivo…<input type="file" accept=".json,application/json" hidden onchange="restaurarConfiguracao(this)"></label>
+        </div>
+        <div class="mu">Use para migrar de máquina ou depois de formatar. O arquivo tem os hashes das senhas: guarde em lugar seguro. Não leva as sessões, os gráficos nem o registro de atividades.</div>` : ''}`,
         'Reiniciar NervOS', reiniciarNervos, 'modal-md');
+}
+
+// ---- backup / restauracao da configuracao (so o perfil Administrador) ----
+function baixarConfiguracao() {
+    location.href = '/api/sistema/configuracao?token=' + encodeURIComponent(T);
+}
+async function restaurarConfiguracao(input) {
+    const arq = input.files && input.files[0]; input.value = '';
+    if (!arq) return;
+    let p;
+    try { p = JSON.parse((await arq.text()).replace(/^﻿/, '')); } catch { return alert('Esse arquivo não é um JSON válido.'); }
+    if (!p || p.nervos !== 'configuracao' || !p.arquivos) return alert('Esse arquivo não é um backup de configuração do NervOS.');
+    const arquivos = Object.keys(p.arquivos), bibs = Object.keys(p.bibliotecas || {});
+    const usuarios = p.arquivos['usuarios.json'] && Array.isArray(p.arquivos['usuarios.json'].usuarios) ? p.arquivos['usuarios.json'].usuarios.length : null;
+    modalConfirmar('Restaurar configuração', `
+        <p>Backup de <b>${esc(p.maquina || '?')}</b> feito em <b>${p.criadoEm ? esc(new Date(p.criadoEm).toLocaleString('pt-BR')) : '?'}</b>.</p>
+        <div class="mu">Arquivos: ${arquivos.map(esc).join(', ') || 'nenhum'}${bibs.length ? ` · ${bibs.length} biblioteca(s) local(is)` : ''}${usuarios !== null ? ` · ${usuarios} usuário(s)` : ''}</div>
+        <p class="mu">O que existe hoje é substituído (antes, uma cópia vai para a pasta <code>backup-AAAA-MM-DD…</code> do NervOS) e o NervOS reinicia.
+        Se a sua conta não existir no backup, você precisará entrar com uma conta dele. Caminhos de projetos e pastas precisam existir nesta máquina.</p>`,
+        'Restaurar e reiniciar', async () => {
+            const antes = (await api('/api/sistema')).iniciadoEm;
+            const r = await api('/api/sistema/configuracao', { method: 'POST', body: JSON.stringify(p) });
+            if (r.porta && r.porta !== Number(location.port || (location.protocol === 'https:' ? 443 : 80))) esperarNervos(`Restaurando… o NervOS volta na porta ${r.porta}`, null, r.porta);
+            else esperarNervos('Restaurando a configuração…', antes);
+        });
+}
+
+// ---- aparelhos conectados (sessoes): os meus, ou de outro usuario na aba Usuarios ----
+const aparelho = ua => {
+    ua = String(ua || '');
+    const nav = /Edg\//.test(ua) ? 'Edge' : /OPR\/|Opera/.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+    const so = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad|iPod/.test(ua) ? 'iPhone/iPad' : /Mac OS X/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+    return nav || so ? `${nav || 'Navegador'}${so ? ' no ' + so : ''}` : ua ? ua.slice(0, 40) : 'desconhecido';
+};
+const quando = t => t ? new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+
+async function modalSessoes(usuario) {
+    const meu = !usuario || usuario === ME.usuario;
+    const base = meu ? '/api/me/sessoes' : `/api/usuarios/${encodeURIComponent(usuario)}/sessoes`;
+    let l;
+    try { l = await api(base); } catch (e) { if (e) alert(e.message); return; }
+    const outros = l.filter(s => !s.atual).length;
+    modalConfirmar(meu ? 'Meus aparelhos conectados' : `Aparelhos de ${usuario}`, `
+        <div class="mu" style="margin-bottom:8px;">Cada linha é um navegador com login feito. Encerrar desconecta na hora (a pessoa precisa entrar de novo nele).</div>
+        <div class="tabela-wrap"><table class="tabela">
+            <thead><tr><th>Aparelho</th><th>IP</th><th>Último acesso</th><th>Entrou em</th><th></th></tr></thead>
+            <tbody>${l.map(s => `
+                <tr>
+                    <td title="${esc(s.agente)}">${esc(aparelho(s.agente))}${s.atual ? ' <span class="tag">este</span>' : ''}</td>
+                    <td class="num">${esc(s.ip || '—')}</td>
+                    <td class="mu">${quando(s.visto)}</td>
+                    <td class="mu">${quando(s.criada)}</td>
+                    <td class="acao">${s.atual ? '' : `<button class="btn d" onclick="encerrarSessao(${q(usuario || '')}, ${q(s.id)})">Encerrar</button>`}</td>
+                </tr>`).join('') || '<tr><td colspan="5" class="mu">Nenhum aparelho conectado.</td></tr>'}
+            </tbody>
+        </table></div>`,
+        outros ? (meu ? 'Sair de todos os outros aparelhos' : 'Desconectar de todos') : null,
+        async () => {
+            const r = meu ? await api('/api/me/sessoes/sair-dos-outros', { method: 'POST' }) : await api(base, { method: 'DELETE' });
+            alert(`${r.encerradas} aparelho${r.encerradas === 1 ? '' : 's'} desconectado${r.encerradas === 1 ? '' : 's'}.`);
+            if (!meu && aba === 'usuarios') render();
+        }, 'modal-md');
+    if (meu) {   // aberta pela tela Sistema: Cancelar/Fechar volta para ela
+        const voltar = document.querySelector('#confirm-modal .modal-f .btn:not(.p)');
+        if (voltar) { voltar.textContent = 'Voltar'; voltar.onclick = () => modalSistema(); }
+    }
+}
+async function encerrarSessao(usuario, id) {
+    const meu = !usuario || usuario === ME.usuario;
+    try {
+        await api(meu ? `/api/me/sessoes/${encodeURIComponent(id)}` : `/api/usuarios/${encodeURIComponent(usuario)}/sessoes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        await modalSessoes(usuario);
+        if (!meu && aba === 'usuarios') render();
+    } catch (e) { if (e && $('#cf-erro')) $('#cf-erro').textContent = e.message; }
 }
 
 async function alternarInicializacao(ligar) {
@@ -1218,10 +1602,12 @@ function esperarNervos(titulo, antes, porta) {
 }
 
 // ---- modal de logs (atualiza sozinho a cada 3 s enquanto aberto) ----
-let LOGS_TIMER = null;
+let LOGS_TIMER = null, LOGS_ES = null;
+const LOGS_MAX = 400000;   // caracteres mantidos na janela (o comeco sai quando passa disso)
 
 function fecharModalLogs() {
     clearInterval(LOGS_TIMER);
+    if (LOGS_ES) { LOGS_ES.close(); LOGS_ES = null; }
     const m = document.getElementById('logs-modal');
     if (m) m.remove();
 }
@@ -1230,7 +1616,8 @@ const colorirLog = t => esc(t).split('\n').map(l =>
     /erro|falhou|error|EADDRINUSE|encerrado|caiu/i.test(l) ? `<span class="le">${l}</span>`
         : /^\[/.test(l) ? `<span class="lt">${l}</span>` : l).join('\n');
 
-function modalLogs(titulo, carregar) {
+// aoVivo: rota SSE que manda as linhas novas na hora; sem ela (ou se cair) volta a buscar tudo a cada 3 s
+function modalLogs(titulo, carregar, aoVivo) {
     fecharModalLogs();
     const bg = document.createElement('div');
     bg.id = 'logs-modal';
@@ -1239,7 +1626,7 @@ function modalLogs(titulo, carregar) {
     bg.innerHTML = `
         <div class="modal modal-lg" role="dialog" aria-modal="true">
             <div class="modal-h">
-                <h3>Logs: ${esc(titulo)}</h3>
+                <h3>Logs: ${esc(titulo)} <span class="tag" id="lg-vivo" style="display:none" title="As linhas novas aparecem na hora">ao vivo</span></h3>
                 <div style="display:flex;gap:6px;">
                     <button class="btn" id="lg-atualizar" style="margin:0;">Atualizar</button>
                     <button class="btn" id="lg-copiar" style="margin:0;">Copiar</button>
@@ -1267,8 +1654,31 @@ function modalLogs(titulo, carregar) {
         try { await navigator.clipboard.writeText(bruto); b.textContent = 'Copiado'; } catch { b.textContent = 'Falhou'; }
         setTimeout(() => { b.textContent = 'Copiar'; }, 1500);
     };
-    atualizar();
-    LOGS_TIMER = setInterval(atualizar, 3000);
+    const porPergunta = () => { if (LOGS_TIMER || !document.getElementById('logs-modal')) return; atualizar(); LOGS_TIMER = setInterval(atualizar, 3000); };
+    if (!aoVivo || !window.EventSource) return porPergunta();
+
+    // ao vivo: junta as linhas e redesenha no maximo 4x por segundo
+    let pendente = null;
+    const desenhar = () => {
+        pendente = null;
+        const pre = document.getElementById('lg-txt'); if (!pre) return;
+        const fim = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40 || !pre.dataset.rolou;
+        pre.innerHTML = bruto ? colorirLog(bruto) : '<span class="lt">Sem logs ainda.</span>';
+        if (fim) { pre.scrollTop = pre.scrollHeight; pre.dataset.rolou = 1; }
+    };
+    const juntar = t => { bruto += t; if (bruto.length > LOGS_MAX) bruto = bruto.slice(bruto.indexOf('\n', bruto.length - LOGS_MAX) + 1); if (!pendente) pendente = setTimeout(desenhar, 250); };
+    const es = LOGS_ES = new EventSource(aoVivo + (aoVivo.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(T));
+    let recebeu = false;
+    es.onopen = () => { const v = $('#lg-vivo'); if (v) v.style.display = ''; };
+    es.addEventListener('inicio', e => { recebeu = true; bruto = ''; juntar(JSON.parse(e.data) || ''); });
+    es.addEventListener('log', e => { if (!recebeu) { recebeu = true; bruto = ''; } juntar(JSON.parse(e.data) || ''); });
+    es.addEventListener('fim', e => { es.close(); juntar(`\n[NervOS] ${JSON.parse(e.data) || 'fim dos logs'}\n`); const v = $('#lg-vivo'); if (v) v.style.display = 'none'; });
+    es.onerror = () => {   // nao conseguiu (ou caiu): fecha e volta para o modo antigo
+        es.close(); if (LOGS_ES === es) LOGS_ES = null;
+        const v = $('#lg-vivo'); if (v) v.style.display = 'none';
+        porPergunta();
+    };
+    setTimeout(() => { if (!recebeu && document.getElementById('lg-txt') && document.getElementById('lg-txt').textContent === 'Carregando...') { bruto = ''; desenhar(); } }, 3000);
 }
 
 // ---- arquivos ----
@@ -1417,11 +1827,70 @@ function copiar(f) {
 }
 
 function apagar(f) {
-    modalConfirmar('Apagar', `<p>Apagar <b>${esc(f)}</b>?</p><p class="mu">Pastas são apagadas com tudo o que tem dentro. Não vai para a lixeira.</p>`, 'Apagar', async () => {
-        await api('/api/arquivos?p=' + encodeURIComponent(f), { method: 'DELETE' });
+    modalConfirmar('Apagar', `<p>Apagar <b>${esc(f)}</b>?</p>
+        <p class="mu">Vai para a <b>Lixeira</b> (botão 🗑 Lixeira desta aba), de onde dá para restaurar. Pastas vão com tudo o que tem dentro.</p>
+        <label class="check aviso"><input id="ap-def" type="checkbox"> <span>Apagar definitivamente (não passa pela lixeira e não tem como desfazer)</span></label>`, 'Apagar', async () => {
+        await api('/api/arquivos?p=' + encodeURIComponent(f) + ($('#ap-def').checked ? '&definitivo=1' : ''), { method: 'DELETE' });
         V.arquivos(AR);
     });
 }
+
+// ---- lixeira: itens apagados pelo painel (cada um ve so o que poderia acessar no lugar original) ----
+function fecharLixeira() { const m = document.getElementById('lix-modal'); if (m) m.remove(); }
+function modalLixeira() {
+    fecharLixeira();
+    const bg = document.createElement('div');
+    bg.id = 'lix-modal';
+    bg.className = 'modal-bg';
+    bg.addEventListener('mousedown', e => { if (e.target === bg) fecharLixeira(); });
+    bg.innerHTML = `
+        <div class="modal modal-lg" role="dialog" aria-modal="true">
+            <div class="modal-h"><h3>🗑 Lixeira</h3><button class="btn" style="margin:0;" onclick="fecharLixeira()" title="Fechar">✕</button></div>
+            <div class="modal-b" id="lix-corpo"><div class="mu">Carregando...</div></div>
+        </div>`;
+    document.body.appendChild(bg);
+    desenharLixeira();
+}
+async function desenharLixeira() {
+    const corpo = $('#lix-corpo'); if (!corpo) return;
+    try {
+        const r = await api('/api/lixeira');
+        corpo.innerHTML = `
+            <div class="secao-topo">
+                <span class="mu" style="flex:1;">${r.dias ? `Itens com mais de <b>${r.dias} dias</b> na lixeira são apagados de vez sozinhos.` : 'A limpeza automática está desligada: os itens ficam até alguém apagar.'}</span>
+                ${pode('sistema.gerenciar') ? `<span class="faixa-porta"><input id="lix-dias" data-livre type="number" min="0" max="3650" value="${r.dias}" style="margin:0;" title="0 = nunca apagar sozinho"><button class="btn" style="margin:0;" onclick="diasLixeira(this)">Salvar dias</button></span>` : ''}
+                ${r.itens.length ? '<button class="btn d" style="margin:0;" onclick="esvaziarLixeira(this)">Esvaziar lixeira</button>' : ''}
+            </div>
+            ${r.itens.length ? `<div class="tabela-wrap"><table class="tabela">
+                <thead><tr><th>Item</th><th>Estava em</th><th>Apagado</th><th class="num">Tamanho</th><th>Sai em</th><th></th></tr></thead>
+                <tbody>${r.itens.map(i => `
+                    <tr class="${i.existe ? '' : 'inativa'}">
+                        <td>${i.pasta ? '📁' : '📄'} ${esc(i.nome)}${i.existe ? '' : ' <span class="tag">sumiu</span>'}</td>
+                        <td class="mu" style="word-break:break-all;">${esc(i.original)}</td>
+                        <td class="mu">${quando(i.em)}<div>por ${esc(i.por)}</div></td>
+                        <td class="num">${i.pasta ? 'pasta' : tamanho(i.tam)}</td>
+                        <td class="mu">${i.expira ? quando(i.expira) : 'nunca'}</td>
+                        <td class="acao">${i.existe ? `<button class="btn" onclick="restaurarLixeira(${q(i.id)}, this)">Restaurar</button>` : ''}<button class="btn d" onclick="apagarDaLixeira(${q(i.id)}, ${q(i.nome)}, this)">Apagar de vez</button></td>
+                    </tr>`).join('')}
+                </tbody></table></div>` : '<div class="mu" style="padding:8px 0;">A lixeira está vazia.</div>'}
+            <div id="lix-erro" class="erro-txt" style="min-height:20px;margin-top:6px;"></div>`;
+    } catch (e) { if (e) corpo.innerHTML = `<div class=mu>${esc(e.message)}</div>`; }
+}
+async function acaoLixeira(b, fn) {
+    if (b) b.disabled = true;
+    try { await fn(); await desenharLixeira(); if (aba === 'arquivos' && AR) V.arquivos(AR); }
+    catch (e) { if (e && $('#lix-erro')) $('#lix-erro').textContent = e.message; if (b) b.disabled = false; }
+}
+function restaurarLixeira(id, b) { acaoLixeira(b, () => api(`/api/lixeira/${encodeURIComponent(id)}/restaurar`, { method: 'POST' })); }
+function apagarDaLixeira(id, nome, b) {
+    if (!confirm(`Apagar "${nome}" de vez? Não tem como desfazer.`)) return;
+    acaoLixeira(b, () => api('/api/lixeira/' + encodeURIComponent(id), { method: 'DELETE' }));
+}
+function esvaziarLixeira(b) {
+    if (!confirm('Apagar de vez todos os itens da lixeira que você vê? Não tem como desfazer.')) return;
+    acaoLixeira(b, async () => { const r = await api('/api/lixeira', { method: 'DELETE' }); if (r.falhas) alert(`${r.falhas} item(ns) em uso não puderam ser apagados.`); });
+}
+function diasLixeira(b) { acaoLixeira(b, () => api('/api/lixeira/dias', { method: 'PUT', body: JSON.stringify({ dias: Number($('#lix-dias').value) }) })); }
 
 
 async function editar(f) {
@@ -1582,6 +2051,10 @@ async function modalTarefa(id) {
     // app que ja estava na tarefa mas nao existe mais continua na lista
     if (t.alvo.tipo === 'container' && t.alvo.nome && !alvos.containers.includes(t.alvo.nome)) alvos.containers.push(t.alvo.nome);
     if (t.alvo.tipo === 'projeto' && t.alvo.nome && !alvos.projetos.includes(t.alvo.nome)) alvos.projetos.push(t.alvo.nome);
+    const b = t.backup || { fonte: 'pasta', origem: '', destino: '', manter: 7, parar: false };
+    if (b.fonte === 'container' && b.origem && !alvos.containers.includes(b.origem)) alvos.containers.push(b.origem);
+    if (b.fonte === 'volume' && b.origem && !alvos.volumes.includes(b.origem)) alvos.volumes.push(b.origem);
+    const opcoes = (l, sel) => l.length ? l.map(n => `<option ${sel === n ? 'selected' : ''}>${esc(n)}</option>`).join('') : '<option value="">(nenhum disponível)</option>';
     modalConfirmar(id ? 'Editar tarefa' : 'Nova tarefa', `
         <label class="mu">Nome (opcional)</label>
         <input id="tf-nome" value="${esc(t.nome)}" maxlength="60" placeholder="ex.: Reiniciar o servidor de madrugada">
@@ -1590,20 +2063,51 @@ async function modalTarefa(id) {
             <select id="tf-tipo" onchange="alvosTarefa()">
                 <option value="container" ${t.alvo.tipo === 'container' ? 'selected' : ''}>Container (Docker)</option>
                 <option value="projeto" ${t.alvo.tipo === 'projeto' ? 'selected' : ''}>App do sistema (Projetos)</option>
+                ${alvos.backup || t.alvo.tipo === 'backup' ? `<option value="backup" ${t.alvo.tipo === 'backup' ? 'selected' : ''}>Backup (pasta, container ou volume)</option>` : ''}
                 ${alvos.nervos || t.alvo.tipo === 'nervos' ? `<option value="nervos" ${t.alvo.tipo === 'nervos' ? 'selected' : ''}>O próprio NervOS</option>` : ''}
+                ${alvos.windows || t.alvo.tipo === 'windows' ? `<option value="windows" ${t.alvo.tipo === 'windows' ? 'selected' : ''}>O Windows (reiniciar / desligar o PC)</option>` : ''}
             </select>
-            <label class="mu">App</label><select id="tf-app"></select>
-            <label class="mu">Ação</label><select id="tf-acao"></select>
+            <span id="tf-l-app" style="display:contents"><label class="mu">App</label><select id="tf-app"></select></span>
+            <span id="tf-l-acao" style="display:contents"><label class="mu">Ação</label><select id="tf-acao"></select></span>
             <label class="mu">Horário</label><input id="tf-hora" type="time" value="${esc(t.hora)}" style="max-width:140px;">
+        </div>
+        <div id="tf-backup" style="display:none">
+            <div class="sec">Backup</div>
+            <div class="form-grid">
+                <label class="mu">Do quê</label>
+                <select id="tf-bk-fonte" onchange="alvosTarefa()">
+                    <option value="pasta" ${b.fonte === 'pasta' ? 'selected' : ''}>Uma pasta do PC (.zip)</option>
+                    <option value="container" ${b.fonte === 'container' ? 'selected' : ''}>Os dados de um container (.tar.gz)</option>
+                    ${alvos.volumes.length || b.fonte === 'volume' ? `<option value="volume" ${b.fonte === 'volume' ? 'selected' : ''}>Um volume do Docker (.tar.gz)</option>` : ''}
+                </select>
+                <span id="tf-bk-l-pasta" style="display:contents"><label class="mu">Pasta</label><input id="tf-bk-pasta" value="${esc(b.fonte === 'pasta' ? b.origem : '')}" placeholder="ex.: D:\\Jogos\\Mundos" autocomplete="off"></span>
+                <span id="tf-bk-l-cont" style="display:contents"><label class="mu">Container</label><select id="tf-bk-cont">${opcoes(alvos.containers, b.fonte === 'container' ? b.origem : '')}</select></span>
+                <span id="tf-bk-l-vol" style="display:contents"><label class="mu">Volume</label><select id="tf-bk-vol">${opcoes(alvos.volumes, b.fonte === 'volume' ? b.origem : '')}</select></span>
+                <label class="mu">Salvar em</label><input id="tf-bk-destino" value="${esc(b.destino)}" placeholder="ex.: D:\\Backups\\Mundos" autocomplete="off">
+                <label class="mu">Guardar</label><div class="faixa-porta"><input id="tf-bk-manter" type="number" min="1" max="100" value="${esc(b.manter)}"><span class="mu">últimas cópias (as mais antigas são apagadas)</span></div>
+            </div>
+            <label class="check" id="tf-bk-l-parar"><input id="tf-bk-parar" type="checkbox" ${b.parar ? 'checked' : ''}> <span>Parar o container durante o backup (evita arquivos pela metade, ex.: mundo do Minecraft); ele volta a ligar no fim</span></label>
+            <div class="mu">Cada cópia vira um arquivo <code>${esc(b.prefixo || 'nome-da-tarefa')}-AAAA-MM-DD_HH-MM</code> na pasta escolhida. Container e volume usam um container auxiliar (alpine) e precisam do Docker Desktop aberto.</div>
+        </div>
+        <div id="tf-windows" style="display:none">
+            <label class="check"><input id="tf-win-pend" type="checkbox" ${t.soSePendente ? 'checked' : ''}> <span>Só reiniciar se o Windows Update estiver pedindo reinício</span></label>
+            <div class="mu">O Windows avisa e espera 60 s antes de reiniciar (dá para cancelar no botão Cancelar da tarefa). Para os apps voltarem sozinhos, ative <b>Sistema &gt; NervOS abre com o Windows</b> e o logon automático do Windows.</div>
         </div>
         <div class="perm-topo"><b>Dias</b><span class="mu"><a onclick="diasTarefa([0,1,2,3,4,5,6])">todos</a> · <a onclick="diasTarefa([1,2,3,4,5])">dias úteis</a> · <a onclick="diasTarefa([0,6])">fim de semana</a></span></div>
         <div class="dias-tarefa">${DIAS.map((d, i) => `<label class="check"><input type="checkbox" class="tf-dia" value="${i}" ${t.dias.includes(i) ? 'checked' : ''}> ${d}</label>`).join('')}</div>
         <label class="check"><input id="tf-ativa" type="checkbox" ${t.ativa ? 'checked' : ''}> Tarefa ativa</label>
         <div class="mu">Os horários seguem o relógio do servidor. Se o NervOS estiver desligado no horário, a tarefa não roda naquele dia.</div>`,
         'Salvar', async () => {
+            const tipo = $('#tf-tipo').value, fonte = $('#tf-bk-fonte').value;
             const corpo = {
-                nome: $('#tf-nome').value, alvo: { tipo: $('#tf-tipo').value, nome: $('#tf-app').value }, acao: $('#tf-acao').value,
-                hora: $('#tf-hora').value, dias: [...document.querySelectorAll('#confirm-modal .tf-dia:checked')].map(i => Number(i.value)), ativa: $('#tf-ativa').checked
+                nome: $('#tf-nome').value, alvo: { tipo, nome: $('#tf-app').value }, acao: tipo === 'backup' ? 'backup' : $('#tf-acao').value,
+                hora: $('#tf-hora').value, dias: [...document.querySelectorAll('#confirm-modal .tf-dia:checked')].map(i => Number(i.value)), ativa: $('#tf-ativa').checked,
+                soSePendente: $('#tf-win-pend').checked
+            };
+            if (tipo === 'backup') corpo.backup = {
+                fonte, origem: fonte === 'pasta' ? $('#tf-bk-pasta').value : fonte === 'container' ? $('#tf-bk-cont').value : $('#tf-bk-vol').value,
+                destino: $('#tf-bk-destino').value, manter: Number($('#tf-bk-manter').value), parar: $('#tf-bk-parar').checked,
+                prefixo: b.prefixo   // continua o mesmo ao editar: as copias antigas seguem sendo reconhecidas
             };
             await api(id ? '/api/tarefas/' + id : '/api/tarefas', { method: id ? 'PUT' : 'POST', body: JSON.stringify(corpo) });
             render();
@@ -1614,11 +2118,20 @@ async function modalTarefa(id) {
 let TAREFA_ALVOS = null, TAREFA_ATUAL = null;
 function alvosTarefa() {
     const tipo = $('#tf-tipo').value, app = $('#tf-app'), acao = $('#tf-acao');
+    const mostrar = (sel, v, modo = 'contents') => { const el = $(sel); if (el) el.style.display = v ? modo : 'none'; };
+    const comApp = tipo === 'container' || tipo === 'projeto';
+    mostrar('#tf-l-app', comApp);
+    mostrar('#tf-l-acao', tipo !== 'backup');
+    mostrar('#tf-backup', tipo === 'backup', 'block');
+    mostrar('#tf-windows', tipo === 'windows', 'block');
     const lista = tipo === 'container' ? TAREFA_ALVOS.containers : tipo === 'projeto' ? TAREFA_ALVOS.projetos : [];
-    app.innerHTML = tipo === 'nervos' ? '<option value="">—</option>' : lista.length ? lista.map(n => `<option ${TAREFA_ATUAL.alvo.nome === n ? 'selected' : ''}>${esc(n)}</option>`).join('') : '<option value="">(nenhum disponível)</option>';
-    app.disabled = tipo === 'nervos';
-    const acoes = tipo === 'nervos' ? [['restart', 'Reiniciar']] : [['start', 'Iniciar'], ['stop', 'Parar'], ['restart', 'Reiniciar']];
-    acao.innerHTML = acoes.map(([v, n]) => `<option value="${v}" ${TAREFA_ATUAL.acao === v ? 'selected' : ''}>${n}</option>`).join('');
+    app.innerHTML = !comApp ? '<option value="">—</option>' : lista.length ? lista.map(n => `<option ${TAREFA_ATUAL.alvo.nome === n ? 'selected' : ''}>${esc(n)}</option>`).join('') : '<option value="">(nenhum disponível)</option>';
+    const acoes = tipo === 'nervos' ? [['restart', 'Reiniciar']] : tipo === 'windows' ? [['restart', 'Reiniciar'], ['shutdown', 'Desligar']] : [['start', 'Iniciar'], ['stop', 'Parar'], ['restart', 'Reiniciar']];
+    const atual = acao.value || TAREFA_ATUAL.acao;
+    acao.innerHTML = acoes.map(([v, n]) => `<option value="${v}" ${atual === v ? 'selected' : ''}>${n}</option>`).join('');
+    const fonte = $('#tf-bk-fonte').value;
+    mostrar('#tf-bk-l-pasta', fonte === 'pasta'); mostrar('#tf-bk-l-cont', fonte === 'container'); mostrar('#tf-bk-l-vol', fonte === 'volume');
+    mostrar('#tf-bk-l-parar', fonte === 'container', 'flex');
 }
 function diasTarefa(l) { document.querySelectorAll('#confirm-modal .tf-dia').forEach(c => { c.checked = l.includes(Number(c.value)); }); }
 
@@ -1629,9 +2142,27 @@ async function alternarTarefa(id, ativa) {
 }
 async function executarTarefa(id, b) {
     b.disabled = true; b.textContent = 'Executando…';
-    try { const r = await api(`/api/tarefas/${id}/executar`, { method: 'POST' }); if (!r.ok) alert('A tarefa falhou: ' + r.msg); }
-    catch (e) { if (e) alert(e.message); }
+    try {
+        const r = await api(`/api/tarefas/${id}/executar`, { method: 'POST' });
+        if (!r.ok) alert('A tarefa falhou: ' + r.msg);
+        else if (r.emSegundoPlano) acompanharTarefa(id);
+    } catch (e) { if (e) alert(e.message); }
     render();
+}
+// backup rodando: atualiza a lista ate terminar (a cada 3 s, enquanto estiver na aba)
+function acompanharTarefa(id) {
+    setTimeout(async () => {
+        if (aba !== 'tarefas') return;
+        await render();
+        const t = TAREFAS.find(x => x.id === id);
+        if (t && t.rodando) acompanharTarefa(id);
+    }, 3000);
+}
+async function cancelarWindows(b) {
+    b.disabled = true;
+    try { await api('/api/sistema/windows/cancelar', { method: 'POST' }); alert('Reinício/desligamento do Windows cancelado.'); }
+    catch (e) { if (e) alert(e.message); }
+    b.disabled = false;
 }
 function excluirTarefa(id) {
     const t = TAREFAS.find(x => x.id === id) || { nome: id };
@@ -1659,8 +2190,93 @@ async function carregarAtividades() {
     } catch (e) { if (e) t.innerHTML = `<tr><td colspan="4" class="mu">${esc(e.message)}</td></tr>`; }
 }
 
+// ---- Meus apps: atalhos dos apps web com online/offline, favoritos no topo e links extras ----
+let ATALHOS = null, ATALHOS_Q = '';
+// {host} nos links extras vira o endereco usado para abrir o painel
+const urlLink = u => String(u).replace(/\{host\}/g, location.hostname);
+const urlApp = l => `${l.esquema}://${location.hostname}:${l.porta}`;
+const estadoApp = a => a.online ? ['online', ''] : a.ligado ? ['sem resposta', 'offline'] : ['desligado', 'offline'];
+const cardAtalho = a => {
+    const fav = ATALHOS.favoritos.includes(a.chave), [txt, cls] = estadoApp(a);
+    return `<div class="card app-mini atalho">
+        <div class="topo"><h3 title="${esc(a.nome)}">${esc(a.nome)}</h3><span class="status-pill ${cls}" title="${a.ligado && !a.online ? 'Ligado, mas a porta não respondeu' : ''}">${txt}</span></div>
+        <div class="mu linha1">${a.tipo === 'container' ? 'container' : 'app do sistema'} · ${a.links.map(l => ':' + l.porta).join(' ')}</div>
+        <div class="acoes">
+            ${a.links.map(l => `<a class="btn ${a.online ? 'p' : ''}" href="${esc(urlApp(l))}" target="_blank" rel="noopener">Abrir${a.links.length > 1 ? ' :' + l.porta : ''}</a>`).join('')}
+            <button class="btn estrela ${fav ? 'on' : ''}" onclick="favoritar(${q(a.chave)})" title="${fav ? 'Tirar dos favoritos' : 'Favoritar (fica no topo)'}">${fav ? '★' : '☆'}</button>
+        </div>
+    </div>`;
+};
+const cardLink = l => {
+    const chave = 'l:' + l.id, fav = ATALHOS.favoritos.includes(chave);
+    return `<div class="card app-mini atalho">
+        <div class="topo"><h3 title="${esc(l.nome)}">${esc(l.nome)}</h3><span class="tag" style="margin:0;">link</span></div>
+        <div class="mu linha1" title="${esc(urlLink(l.url))}">${esc(l.desc || urlLink(l.url))}</div>
+        <div class="acoes">
+            <a class="btn p" href="${esc(urlLink(l.url))}" target="_blank" rel="noopener">Abrir</a>
+            <button class="btn estrela ${fav ? 'on' : ''}" onclick="favoritar(${q(chave)})" title="${fav ? 'Tirar dos favoritos' : 'Favoritar (fica no topo)'}">${fav ? '★' : '☆'}</button>
+            ${pode('atalhos.gerenciar') ? `<button class="btn d" onclick="removerLink(${q(l.id)}, ${q(l.nome)})">Remover</button>` : ''}
+        </div>
+    </div>`;
+};
+function desenharAtalhos() {
+    const el = $('#ma-lista'); if (!el || !ATALHOS) return;
+    const termo = ATALHOS_Q.trim().toLowerCase();
+    const bate = (...t) => !termo || t.join(' ').toLowerCase().includes(termo);
+    const itens = [
+        ...ATALHOS.apps.filter(a => bate(a.nome, a.links.map(l => l.porta).join(' '))).map(a => ({ chave: a.chave, html: cardAtalho(a), on: a.online })),
+        ...ATALHOS.links.filter(l => bate(l.nome, l.desc, l.url)).map(l => ({ chave: 'l:' + l.id, html: cardLink(l), on: true }))
+    ];
+    const favs = itens.filter(i => ATALHOS.favoritos.includes(i.chave)), resto = itens.filter(i => !ATALHOS.favoritos.includes(i.chave));
+    const online = ATALHOS.apps.filter(a => a.online).length;
+    $('#ma-n').textContent = `${online} de ${ATALHOS.apps.length} app${ATALHOS.apps.length === 1 ? '' : 's'} online`;
+    el.innerHTML = (favs.length ? `<div class="sec">★ Favoritos</div><div class="grid apps-grid">${favs.map(i => i.html).join('')}</div>` : '')
+        + (resto.length ? `${favs.length ? '<div class="sec">Todos</div>' : ''}<div class="grid apps-grid">${resto.map(i => i.html).join('')}</div>` : '')
+        + (!itens.length ? `<div class="mu" style="padding:8px 0;">${termo ? 'Nenhum app corresponde ao filtro.' : 'Nenhum app com página web ainda. Apps da Loja e Projetos com porta aparecem aqui.'}</div>` : '')
+        + (!ATALHOS.docker ? '<div class="mu" style="margin-top:10px;">O Docker Desktop está fechado: os containers não aparecem agora.</div>' : '');
+}
+async function favoritar(chave) {
+    const l = ATALHOS.favoritos.includes(chave) ? ATALHOS.favoritos.filter(k => k !== chave) : [...ATALHOS.favoritos, chave];
+    ATALHOS.favoritos = l; desenharAtalhos();
+    try { ATALHOS.favoritos = (await api('/api/atalhos/favoritos', { method: 'PUT', body: JSON.stringify({ favoritos: l }) })).favoritos; }
+    catch (e) { if (e) alert(e.message); }
+}
+function modalLink() {
+    modalConfirmar('Novo link', `
+        <div class="mu">Um atalho para algo que não é um app do NervOS (roteador, impressora, outro servidor...). Use <code>{host}</code> para o endereço deste servidor.</div>
+        <label class="mu">Nome</label><input id="lk-nome" maxlength="40" placeholder="ex.: Roteador">
+        <label class="mu">Endereço</label><input id="lk-url" placeholder="ex.: http://192.168.0.1 ou http://{host}:9000">
+        <label class="mu">Descrição (opcional)</label><input id="lk-desc" maxlength="120">`,
+        'Adicionar', async () => {
+            await api('/api/atalhos/links', { method: 'POST', body: JSON.stringify({ nome: $('#lk-nome').value, url: $('#lk-url').value, desc: $('#lk-desc').value }) });
+            render();
+        });
+}
+function removerLink(id, nome) {
+    modalConfirmar('Remover link', `<p>Remover o link <b>${esc(nome)}</b> de Meus apps?</p>`, 'Remover', async () => {
+        await api('/api/atalhos/links/' + encodeURIComponent(id), { method: 'DELETE' });
+        render();
+    });
+}
+
 // ---- views novas ----
 Object.assign(V, {
+    async atalhos() {
+        const r = await api('/api/atalhos');
+        ATALHOS = r;
+        if (!$('#atalhos')) {
+            $('#m').innerHTML = `
+                <div id="atalhos" class="card" style="min-width:0;">
+                    <div class="secao-topo"><h3>Meus apps</h3>
+                        <div class="filtro-bar"><input id="ma-f" placeholder="Filtrar por nome ou porta..." value="${esc(ATALHOS_Q)}" autocomplete="off" oninput="ATALHOS_Q=this.value;desenharAtalhos()"></div>
+                        <span class="mu" id="ma-n"></span>
+                        ${pode('atalhos.gerenciar') ? '<button class="btn" style="margin:0;" onclick="modalLink()">Adicionar link</button>' : ''}
+                    </div>
+                    <div id="ma-lista"></div>
+                </div>`;
+        }
+        desenharAtalhos();
+    },
     async graficos() {
         if (!$('#graf')) {
             $('#m').innerHTML = `
@@ -1690,7 +2306,7 @@ Object.assign(V, {
         TAREFAS = await api('/api/tarefas');
         $('#m').innerHTML = `
             <div class="card" style="min-width:0;">
-                <div class="secao-topo"><h3>Tarefas agendadas</h3><span class="mu" style="flex:1;">Ligar, desligar ou reiniciar apps e o NervOS em horários fixos.</span><button class="btn p" style="margin:0;" onclick="modalTarefa()">Nova tarefa</button></div>
+                <div class="secao-topo"><h3>Tarefas agendadas</h3><span class="mu" style="flex:1;">Ligar, desligar ou reiniciar apps, o NervOS e o Windows, e fazer backups em horários fixos.</span><button class="btn p" style="margin:0;" onclick="modalTarefa()">Nova tarefa</button></div>
                 ${TAREFAS.length ? `<div class="tabela-wrap"><table class="tabela tarefas">
                     <thead><tr><th>Ativa</th><th>Tarefa</th><th>Quando</th><th>Próxima</th><th>Última execução</th><th></th></tr></thead>
                     <tbody>${TAREFAS.map(t => `
@@ -1699,8 +2315,8 @@ Object.assign(V, {
                             <td><b>${esc(t.nome)}</b>${t.nome !== t.descricao ? `<div class="mu">${esc(t.descricao)}</div>` : ''}</td>
                             <td>${esc(diasTexto(t.dias))}<div class="mu">às ${esc(t.hora)}</div></td>
                             <td class="mu">${t.proxima ? esc(fmtHora(t.proxima, true)) : '—'}</td>
-                            <td>${t.ultima ? `<span class="${t.ultima.ok ? 'ok-txt' : 'erro-txt'}">${t.ultima.ok ? '✔ ok' : '✖ falhou'}</span><div class="mu" title="${esc(t.ultima.msg)}">${esc(fmtHora(t.ultima.em, true))}${t.ultima.ok ? '' : ' · ' + esc(t.ultima.msg).slice(0, 60)}</div>` : '<span class="mu">nunca</span>'}</td>
-                            <td class="acao"><button class="btn" onclick="executarTarefa(${q(t.id)}, this)">Executar agora</button><button class="btn" onclick="modalTarefa(${q(t.id)})">Editar</button><button class="btn d" onclick="excluirTarefa(${q(t.id)})">Excluir</button></td>
+                            <td>${t.rodando ? '<span class="rodando-txt">⏳ rodando…</span>' : t.ultima ? `<span class="${t.ultima.ok ? 'ok-txt' : 'erro-txt'}">${t.ultima.ok ? '✔ ok' : '✖ falhou'}</span><div class="mu" title="${esc(t.ultima.msg)}">${esc(fmtHora(t.ultima.em, true))}${t.ultima.ok && t.ultima.msg === 'ok' ? '' : ' · ' + esc(String(t.ultima.msg).slice(0, 90))}</div>` : '<span class="mu">nunca</span>'}</td>
+                            <td class="acao">${t.rodando ? '' : `<button class="btn" onclick="executarTarefa(${q(t.id)}, this)">Executar agora</button>`}${t.alvo.tipo === 'windows' ? '<button class="btn" onclick="cancelarWindows(this)" title="Cancela um reinício/desligamento do Windows que já está na contagem de 60 s">Cancelar</button>' : ''}<button class="btn" onclick="modalTarefa(${q(t.id)})">Editar</button><button class="btn d" onclick="excluirTarefa(${q(t.id)})">Excluir</button></td>
                         </tr>`).join('')}</tbody></table></div>`
                 : '<div class="mu" style="padding:8px 0;">Nenhuma tarefa ainda. Exemplo: reiniciar um container todo dia às 05:00.</div>'}
             </div>`;

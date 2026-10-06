@@ -53,12 +53,18 @@ A documentação de uso para o usuário final está em `NervOSWIN/LEIAME.md`. Ao
   `semProtegida` (pasta do NervOS, `config.PROTEGIDAS`, só para o perfil admin: `req.user.protegidas` vem vazio).
 - `src/auth.js`: lista `PERMISSOES` (fonte única; a tela de perfis é gerada a partir dela), perfis, sessões,
   `exigir(...perms)`, `podeApp(user, tipo, nome)`, bloqueio por tentativas de senha.
-- `src/rotas/*.js`: um router Express por aba (`containers`, `loja`, `projetos`, `processos`, `arquivos`,
-  `usuarios`, `monitor`, `sistema`, `tarefas`).
-- Demais módulos: `apps.js` (inicia/para Projetos, reinício automático), `docker.js` (conexão e status do Docker
-  Desktop, `traduzirErro`, `dockerPath`), `estados.js` (estado ligado/desligado lembrado dos containers),
-  `atualizacoes.js`, `loja.js` + `catalogo.js`, `historico.js`, `tarefas.js`, `atividades.js`, `discos.js`,
-  `sistema.js` (reiniciar/desligar/iniciar com o Windows).
+- `src/rotas/*.js`: um router Express por aba (`containers`, `recursos` (imagens/volumes/redes do Docker), `loja`,
+  `projetos`, `processos`, `arquivos` (inclui a lixeira), `usuarios` (inclui sessões), `monitor`, `sistema`
+  (inclui backup/restauração da configuração), `tarefas`, `atalhos` (aba Meus apps)).
+- Demais módulos: `apps.js` (inicia/para Projetos, reinício automático, avisa mudanças e logs), `docker.js` (conexão
+  e status do Docker Desktop, `traduzirErro`, `dockerPath`), `estados.js` (estado ligado/desligado lembrado dos
+  containers), `atualizacoes.js`, `loja.js` + `catalogo.js`, `historico.js`, `tarefas.js` (inclui tipos backup e
+  windows), `backup.js`, `lixeira.js`, `atividades.js`, `discos.js`, `sistema.js` (reiniciar/desligar/iniciar com o
+  Windows, `aoSalvar`, reiniciar/desligar o Windows).
+- Tempo real: `eventos.js` (SSE em `/api/eventos` e logs ao vivo; os avisos não levam dados, o painel busca nas
+  rotas normais) e `terminal.js` + `ws.js` (WebSocket feito à mão, ligado no `upgrade` do servidor em
+  `server.js`). `terminal-sistema.js`: PowerShell/cmd do Windows, só perfil admin e com a senha pedida de novo
+  (não relaxar: ele passa por cima de todas as proteções do painel). Conexões longas usam `auth.usuarioDoToken` e reconferem a sessão/permissão periodicamente.
 - `bibliotecas/*.json`: bibliotecas locais da loja (formato Portainer v2/v3 + extensões do NervOS: campo `nome`,
   `"web": "8443:https"`, faixas de porta `"25500-25600:25500-25600/tcp"`).
 
@@ -81,7 +87,8 @@ router.post('/coisa/:id/acao', exigir('grupo.permissao'), rota(async (req, res) 
   se for uma aba nova, em `ABAS` no `public/js/app.js`.
 - Todo caminho vindo do cliente passa por `seguro(p, req.user)`; operações destrutivas também por
   `naoRaiz` (veja `src/rotas/arquivos.js`). Apagar/mover/copiar uma pasta inteira ou montá-la num container
-  passa por `semProtegida` (não pode conter a pasta do NervOS); listagens escondem itens `protegido`.
+  passa por `semProtegida` (não pode conter a pasta do NervOS); listagens escondem itens `protegido` e a pasta
+  `.nervos-lixeira` (`naLixeira`; `seguro` recusa caminhos dentro dela).
 - Só o perfil admin cria/edita/exclui administradores ou dá o perfil admin (`soAdmin` em `src/rotas/usuarios.js`).
 - Respeitar o filtro de apps do perfil com `podeApp` em listagens e ações de containers/projetos/tarefas.
 - Executar programas sempre com `execFile`/`spawn` e array de argumentos, nunca concatenando strings no shell.
@@ -89,7 +96,8 @@ router.post('/coisa/:id/acao', exigir('grupo.permissao'), rota(async (req, res) 
 - Ações relevantes chamam `req.atividade(tipo, texto)` (tipos: `login | containers | projetos | loja | arquivos |
   usuarios | sistema | tarefas | processos`).
 - No frontend, todo dado interpolado em HTML passa por `esc()`; valores dentro de `onclick="..."` por `q()`.
-- Senhas: só hash scrypt; sessões guardam só o sha256 do token. Nunca logar senhas ou tokens.
+- Senhas: só hash scrypt; sessões guardam só o sha256 do token (o id mostrado no painel é um pedaço dele).
+  Nunca logar senhas ou tokens. Usuário com `trocarSenha` só acessa `/me`, `/me/senha` e `/logout`.
 - O perfil `admin` é fixo e o sistema não pode ficar sem administrador ativo.
 - Processos críticos do Windows e o próprio PID do NervOS não podem ser encerrados.
 

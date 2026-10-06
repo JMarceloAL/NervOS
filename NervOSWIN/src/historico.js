@@ -101,6 +101,7 @@ const coletar = async () => {
   ultimoBloco = bloco;
   dados.m1.push(ponto);
   limpar();
+  require('./eventos').emitir('historico');   // graficos abertos atualizam na hora
 };
 
 const salvar = () => { try { store.gravar(dados); } catch (e) { console.error('[NervOS] historico:', e.message); } };

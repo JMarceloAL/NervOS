@@ -423,6 +423,7 @@ code { font: 12px var(--mono); color: var(--or); }
 .tabela .acao .btn + .btn { margin-left: 4px; }
 .interruptor { width: auto; margin: 2px 0 0; accent-color: var(--ok); transform: scale(1.2); cursor: pointer; }
 .ok-txt { color: var(--ok); }
+.rodando-txt { color: var(--or); }
 .erro-txt { color: var(--rd); }
 .dias-tarefa { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 8px; }
 .tabela.atividades td:last-child { white-space: normal; }
@@ -432,19 +433,113 @@ code { font: 12px var(--mono); color: var(--or); }
 .apps-perm .perm-grupo { max-height: 220px; overflow: auto; }
 .check input[type=radio] { width: auto; margin: 3px 0 0; accent-color: var(--ac); }
 
+/* ---------- troca de senha obrigatoria ---------- */
+.troca-senha { max-width: 460px; }
+.troca-senha .btn { margin-top: 4px; }
+
+/* ---------- temperaturas e saude dos discos (Inicio) ---------- */
+.temps { display: flex; flex-wrap: wrap; gap: 8px; }
+.temp { display: inline-flex; align-items: baseline; gap: 8px; max-width: 100%; padding: 5px 10px; border: 1px solid #2a1212; background: rgba(255, 255, 255, 0.02); font-size: 13px; }
+.temp .linha1 { min-width: 0; max-width: 220px; color: var(--mu); }
+.temp b { font: 700 15px var(--mono); color: var(--ok); }
+.temp.morno b { color: var(--or); }
+.temp.quente { border-color: var(--rd); }
+.temp.quente b { color: var(--rd); }
+.disco-topo .status-pill { margin: 0 0 0 auto; flex: 0 0 auto; }
+.status-pill.neutro { border-color: #3a3030; background: transparent; color: var(--mu); }
+.status-pill.neutro::before { animation: none; }
+
+/* ---------- lixeira, docker e listas com itens apagados ---------- */
+.tabela tr.inativa td { opacity: 0.55; }
+.dk-tabela { max-height: 36vh; }
+.modal-b .stat-grid .big { font-size: 28px; }
+
+/* ---------- terminal do container ---------- */
+.modal-b pre.terminal { white-space: pre-wrap; word-break: break-all; color: #e8e2da; background: #000; }
+.term-linha { display: flex; align-items: center; gap: 8px; }
+.term-linha input { flex: 1; margin: 0; }
+.term-linha input:disabled { opacity: 0.5; }
+.term-prompt { color: var(--ok); font: 700 18px var(--mono); }
+#tm-aviso:not(:empty) { margin-top: 6px; }
+
+/* ---------- Meus apps ---------- */
+.atalho .acoes { align-items: center; }
+.btn.estrela { margin-left: auto; padding: 4px 10px; color: var(--mu); font-size: 16px; line-height: 1.2; }
+.btn.estrela.on { color: var(--or); border-color: var(--or); }
+
 /* ---------- celular ---------- */
+.menu-btn, .aba-atual { display: none; }
+
 @media (max-width: 760px) {
-    #app { flex-direction: column; }
-    header { width: 100%; min-width: 0; flex-direction: row; align-items: center; gap: 8px; padding: 0 8px 0 0; border-right: 0; border-bottom: 1px solid var(--bd); overflow-x: auto; }
-    header .brand { padding: 10px 12px; }
+    /* barra fixa no topo: logo + aba atual + botao do menu; o menu abre como lista por baixo */
+    #app { flex-direction: column; min-height: 100dvh; }
+    header {
+        position: sticky; top: 0; z-index: 40;
+        width: 100%; min-width: 0; gap: 0; padding: 0;
+        border-right: 0; border-bottom: 1px solid var(--bd);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+    }
+    header .stripe { height: 5px; }
+    header .brand { gap: 10px; padding: 8px 10px 8px 12px; }
+    header .brand img { width: 34px; height: 34px; }
+    header .brand b { font-size: 19px; }
     header .brand span { display: none; }
-    nav { flex-direction: row; width: auto; padding: 0; }
-    nav button { width: auto; white-space: nowrap; border-left: 0; border-bottom: 3px solid transparent; }
-    nav button.on { border-bottom-color: var(--ac); }
-    nav button:last-child { margin: 0; }
-    .nav-user { display: none; }
-    nav button.nav-sep { margin-top: 0; border-top: 0; }
-    main { padding: 14px; }
+    .aba-atual {
+        display: block; flex: 1; min-width: 0; padding-left: 10px; border-left: 1px solid var(--bd);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        color: var(--or); font: 600 13px var(--mono); text-transform: uppercase; letter-spacing: 0.06em;
+    }
+    .menu-btn {
+        display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; flex: 0 0 44px;
+        background: #17181b; color: var(--tx); border: 1px solid #3a1414; border-radius: 2px; font-size: 22px; cursor: pointer;
+    }
+    #app.menu-aberto .menu-btn { border-color: var(--ac); color: var(--ac); }
+    nav, .nav-user { display: none; }
+    #app.menu-aberto nav { display: flex; max-height: calc(100dvh - 70px); overflow-y: auto; padding: 6px 10px 12px; animation: revelar 0.25s steps(8, end) both; }
+    #app.menu-aberto .nav-user:not(:empty) { display: block; margin-top: 4px; }
+    nav button { padding: 12px; }
+    nav button:hover { padding-left: 12px; }
+    main { padding: 12px; }
+
+    /* grades: nunca mais largas que a tela */
+    .grid, .apps-grid { grid-template-columns: 1fr; }
+    .g-duas, .perm-grid, .apps-perm, .discos-perm, .discos-grid { grid-template-columns: 1fr; }
+    .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .big { font-size: 30px; }
+    .card { padding: 12px; }
+
+    /* campos com 16px para o iPhone nao dar zoom ao tocar */
+    input, select, textarea { font-size: 16px; }
+    .filtro-bar input, .proc-bar input, .loja-bar input { min-width: 0; max-width: none; flex-basis: 100%; }
+    .filtro-bar select, .proc-bar select, .loja-bar select { flex: 1; max-width: none; }
+    .secao-topo h3 { flex: 1 0 100%; }
+
+    /* listas (arquivos, apps): nomes longos quebram em vez de empurrar os icones para fora */
+    .row { flex-wrap: wrap; }
+    .row > a, .row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+    .arq-icones a { display: inline-block; padding: 4px 3px; }
+    .arq-acoes { justify-content: flex-start; }
+
+    /* tabelas rolam para o lado dentro da caixa */
+    .tabela-wrap { max-height: 60vh; }
+    .tabela { font-size: 12px; }
+    .tabela th, .tabela td { padding: 6px 8px; }
+
+    /* formularios em duas colunas viram uma */
+    .form-grid { grid-template-columns: 1fr; }
+    .form-grid label.mu, .form-grid > .mu { margin-top: 8px; }
+    .g-barra { grid-template-columns: minmax(70px, 34%) 1fr auto; }
+    .g-valor { min-width: 52px; }
+
+    /* modais ocupam a tela quase toda */
+    .modal-bg { padding: 0; }
+    .modal, .modal-sm, .modal-md, .modal-lg { width: 100%; max-height: 100dvh; border-left: 0; border-top: 3px solid var(--ac); }
+    .modal-h, .modal-b, .modal-f:not(:empty) { padding-left: 12px; padding-right: 12px; }
+    .modal-b pre.log { height: 65dvh; }
+    .modal-f .btn { margin-top: 4px; }
+
+    .aviso-docker { flex-direction: column; gap: 8px; }
+    .paginacao .mu { flex-basis: 100%; text-align: center; margin: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -4,8 +4,9 @@ const os = require('os'), si = require('systeminformation');
 const { exigir, podeApp } = require('../auth');
 const historico = require('../historico');
 const discos = require('../discos');
+const eventos = require('../eventos');
 
-const cache = { cpu: 0, temp: null, gpus: [] };
+const cache = { cpu: 0, temp: null, gpus: [], fisicos: [] };
 let cpuAnt = os.cpus();
 setInterval(() => {
   const at = os.cpus(); let idle = 0, total = 0;
@@ -15,13 +16,28 @@ setInterval(() => {
 
 const lento = (fn, ms) => { let ocupado = false; const rodar = async () => { if (ocupado) return; ocupado = true; try { await fn(); } catch { } ocupado = false; }; rodar(); setInterval(rodar, ms).unref(); };
 lento(async () => { cache.gpus = (await si.graphics()).controllers.map(g => ({ nome: g.model, uso: g.utilizationGpu ?? null, vramUsada: g.memoryUsed ?? null, vram: g.memoryTotal ?? null, temp: g.temperatureGpu ?? null })); }, 30000);
-lento(async () => { cache.temp = (await si.cpuTemperature()).main; }, 60000);
+lento(async () => { const t = await si.cpuTemperature(); cache.temp = t.main || (t.cores && t.cores.length ? Math.max(...t.cores) : null) || null; }, 60000);
+// discos fisicos: estado SMART (pelo Windows; com o smartmontools instalado vem tambem temperatura e horas ligado)
+lento(async () => {
+  cache.fisicos = (await si.diskLayout()).map(d => {
+    const sm = d.smartData || {};
+    const smart = /^ok$/i.test(d.smartStatus) ? 'ok' : /predicted failure|fail/i.test(d.smartStatus) ? 'falha' : 'desconhecido';
+    return {
+      nome: d.name || d.device || 'Disco', tipo: d.type || '', interface: d.interfaceType || '', tamanho: d.size || 0,
+      smart, temp: d.temperature || (sm.temperature && sm.temperature.current) || null,
+      horas: sm.power_on_time && sm.power_on_time.hours != null ? sm.power_on_time.hours : null
+    };
+  });
+}, 5 * 60 * 1000);
 
-router.get('/stats', exigir('monitor.ver'), (req, res) => res.json({
+const stats = () => ({
   cpu: { uso: cache.cpu, temp: cache.temp },
   ram: { usado: os.totalmem() - os.freemem(), total: os.totalmem() },
-  gpus: cache.gpus, discos: discos.usoTodos(), uptime: os.uptime()
-}));
+  gpus: cache.gpus, discos: discos.usoTodos(), fisicos: cache.fisicos, uptime: os.uptime()
+});
+router.get('/stats', exigir('monitor.ver'), (req, res) => res.json(stats()));
+// ao vivo: so calcula e envia se alguem com a permissao esta com o painel aberto
+setInterval(() => { if (eventos.temOuvinte('stats')) eventos.emitir('stats', stats()); }, 3000).unref();
 
 // historico para os graficos (24h ou 7d); perfis com apps escolhidos so veem o consumo desses
 router.get('/historico', exigir('monitor.ver'), (req, res) =>
