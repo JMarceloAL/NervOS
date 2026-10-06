@@ -12,7 +12,7 @@ const aoSalvar = fn => salvamentos.push(fn);
 const salvarTudo = () => { for (const fn of salvamentos) { try { fn(); } catch (e) { console.error('[NervOS] erro ao salvar:', e.message); } } };
 
 // como o NervOS foi aberto: define como o reinicio funciona
-const modo = () => process.env.pm_id !== undefined ? 'pm2' : process.env.NERVOS_SUPERVISOR ? 'iniciar.bat' : 'direto';
+const modo = () => process.env.pm_id !== undefined ? 'pm2' : process.env.NERVOS_SUPERVISOR ? 'iniciar.sh' : 'direto';
 
 const limpar = () => {
   for (const fn of limpezas.splice(0)) { try { fn(); } catch (e) { console.error('[NervOS] erro ao encerrar:', e.message); } }
