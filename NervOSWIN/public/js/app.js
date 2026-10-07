@@ -14,6 +14,7 @@ const ABAS = [
     { k: 'projetos', nome: 'Projetos', perm: 'projetos.ver' },
     { k: 'processos', nome: 'Processos', perm: 'processos.ver' },
     { k: 'arquivos', nome: 'Arquivos', perm: 'arquivos.ver' },
+    { k: 'terminal', nome: 'Terminal', perm: 'sistema.terminal' },
     { k: 'graficos', nome: 'Gráficos', perm: 'monitor.ver' },
     { k: 'tarefas', nome: 'Tarefas', perm: 'tarefas.gerenciar' },
     { k: 'atividades', nome: 'Atividades', perm: 'atividades.ver' },
@@ -151,6 +152,7 @@ if (isPainelPage) {
 }
 
 function ir(k) {
+    if (aba === 'terminal' && k !== 'terminal') fecharTerminal();
     aba = k;
     clearInterval(timer);
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
@@ -737,21 +739,18 @@ function termAviso(msg, erro) {
     const a = $('#tm-aviso'); if (a) { a.textContent = msg; a.className = erro ? 'erro-txt' : 'mu'; }
     const i = $('#tm-in'); if (i) i.disabled = true;
 }
+// limpa a tela mas deixa a ultima linha (o prompt com a pasta atual)
+function termLimpar() { if (!TERM) return; TERM.texto = TERM.texto.slice(TERM.texto.lastIndexOf('\n') + 1); termEscrever(''); }
 function termEnviar(d) { if (TERM && TERM.sock.readyState === 1) TERM.sock.send(JSON.stringify({ t: 'entrada', d })); }
 function termTamanho() {
     const pre = $('#tm-saida'); if (!pre || !TERM || TERM.sock.readyState !== 1) return;
     TERM.sock.send(JSON.stringify({ t: 'tamanho', l: Math.floor((pre.clientWidth - 24) / 7.3), a: Math.floor((pre.clientHeight - 24) / 18) }));
 }
 function modalTerminal(id, nome) {
-    abrirTerminal('Terminal: ' + nome, `/api/containers/${encodeURIComponent(id)}/terminal`, false);
+    abrirModalTerminal('Terminal: ' + nome, `/api/containers/${encodeURIComponent(id)}/terminal`, false);
 }
-// terminal do Windows (so Administrador): pede a senha de novo antes de abrir
-function terminalWindows(shell, nome) {
-    fecharConfirmar();
-    abrirTerminal(`${nome} do servidor`, '/api/sistema/terminal?shell=' + encodeURIComponent(shell), true);
-}
-function abrirTerminal(titulo, caminho, sistema) {
-    fecharTerminal();
+function abrirModalTerminal(titulo, caminho, sistema) {
+    fecharTerminal();   // antes de criar o modal: o conectarTerminal so fecha a conexao velha, nao o modal
     const bg = document.createElement('div');
     bg.id = 'term-modal';
     bg.className = 'modal-bg';
@@ -760,27 +759,35 @@ function abrirTerminal(titulo, caminho, sistema) {
             <div class="modal-h">
                 <h3>${esc(titulo)}${sistema ? ' <span class="tag" title="Comandos rodam no Windows com a conta do NervOS">Windows</span>' : ''}</h3>
                 <div style="display:flex;gap:6px;">
-                    <button class="btn" style="margin:0;" onclick="termEnviar('\\x03')" title="${sistema ? 'Interrompe o comando (reabre o shell)' : 'Interrompe o comando que está rodando'}">Ctrl+C</button>
-                    <button class="btn" style="margin:0;" onclick="if(TERM){TERM.texto='';termEscrever('')}">Limpar</button>
+                    <button class="btn" style="margin:0;" onclick="termEnviar('\\x03')" title="Interrompe o comando que está rodando">Ctrl+C</button>
+                    <button class="btn" style="margin:0;" onclick="termLimpar()">Limpar</button>
                     <button class="btn" style="margin:0;" onclick="fecharTerminal()" title="Fechar">✕</button>
                 </div>
             </div>
             <div class="modal-b"><pre class="log terminal" id="tm-saida"></pre></div>
             <div class="modal-f">
-                <div class="term-linha"><span class="term-prompt">›</span><input id="tm-in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite um comando e Enter (↑ ↓ = histórico)"></div>
+                <div class="term-linha"><span class="term-prompt">›</span><input id="tm-in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite um comando e Enter (↑ ↓ = histórico${sistema ? ', Tab = completar' : ''})"></div>
                 <div id="tm-aviso" class="mu">Conectando…</div>
             </div>
         </div>`;
     document.body.appendChild(bg);
+    conectarTerminal(caminho, sistema);
+}
+// conecta o WebSocket do terminal nos elementos #tm-saida/#tm-in/#tm-aviso ja presentes no DOM
+// (tanto no modal quanto na aba Terminal usam os mesmos ids, um por vez)
+function conectarTerminal(caminho, sistema) {
+    // fecha so a conexao anterior: o modal/aba onde este terminal aparece ja esta na tela
+    if (TERM) { try { TERM.sock.close(); } catch { } TERM = null; }
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const sock = new WebSocket(`${proto}://${location.host}${caminho}${caminho.includes('?') ? '&' : '?'}token=${encodeURIComponent(T)}`);
-    TERM = { sock, texto: '', hist: [], pos: 0, pendente: null, sistema, senha: false };
+    TERM = { sock, texto: '', hist: [], pos: 0, pendente: null, sistema, senha: false, ciclo: null, pedido: null };
     const meu = TERM;
     const modoSenha = (liga, msg, erro) => {
         meu.senha = liga;
         const i = $('#tm-in'); if (!i) return;
         i.type = liga ? 'password' : 'text';
-        i.placeholder = liga ? 'Sua senha do NervOS e Enter' : 'Digite um comando e Enter (↑ ↓ = histórico)';
+        i.autocomplete = liga ? 'new-password' : 'off';   // sem o navegador preencher uma senha salva por conta propria
+        i.placeholder = liga ? 'Sua senha do NervOS e Enter' : 'Digite um comando e Enter (↑ ↓ = histórico, Tab = completar)';
         i.value = ''; i.disabled = false; i.focus();
         const a = $('#tm-aviso'); if (a) { a.textContent = msg || ''; a.className = erro ? 'erro-txt' : 'mu'; }
     };
@@ -791,19 +798,28 @@ function abrirTerminal(titulo, caminho, sistema) {
         if (m.t === 'saida') { if (!meu.mediu && !sistema) { meu.mediu = true; termTamanho(); } termEscrever(m.d); }
         else if (m.t === 'senha') modoSenha(true, m.d);
         else if (m.t === 'senha-errada') modoSenha(true, m.d, true);
-        else if (m.t === 'pronto') modoSenha(false, 'Cuidado: os comandos rodam direto no Windows. Programas que pedem confirmação (S/N) ou abrem janela não funcionam aqui.');
+        else if (m.t === 'pronto') modoSenha(false, 'Cuidado: os comandos rodam direto no Windows, na pasta mostrada no prompt. Programas que pedem confirmação ou abrem janela não funcionam aqui.');
+        else if (m.t === 'completar') aplicarCompletar(meu, m.d);
         else if (m.t === 'erro' || m.t === 'fim') { meu.terminou = true; termAviso(m.d, m.t === 'erro'); }
     };
     sock.onclose = () => { if (TERM === meu && !meu.terminou) termAviso('Conexão encerrada.', false); };
     const i = $('#tm-in');
     i.disabled = true;
-    i.addEventListener('keydown', e => {
+    // a aba Terminal reaproveita o mesmo campo ao trocar de shell: troca o ouvinte em vez de somar outro
+    // (o da conexao velha apagava a senha antes do novo enviar, e o servidor recebia senha vazia)
+    if (i.ouvinte) i.removeEventListener('keydown', i.ouvinte);
+    i.ouvinte = e => {
+        if (TERM !== meu || e.isComposing) return;
+        if (e.key !== 'Tab' && e.key !== 'Shift') meu.ciclo = null;   // digitou outra coisa: o proximo Tab pergunta de novo
         if (e.key === 'Enter' && meu.senha) {   // a senha nao vai para o historico nem para a tela
+            e.preventDefault();
             sock.send(JSON.stringify({ t: 'senha', d: i.value })); i.value = ''; i.disabled = true;
         } else if (meu.senha) {
             return;
         } else if (e.key === 'Enter') {
             const v = i.value;
+            // cls/clear: nao ha console de verdade do outro lado (sem TTY), entao limpa so a tela aqui
+            if (sistema && /^(cls|clear)$/i.test(v.trim())) { termLimpar(); i.value = ''; return; }
             if (v.trim() && meu.hist[meu.hist.length - 1] !== v) meu.hist.push(v);
             meu.pos = meu.hist.length;
             termEnviar(v + '\r'); i.value = '';
@@ -813,11 +829,57 @@ function abrirTerminal(titulo, caminho, sistema) {
             i.value = meu.hist[meu.pos] || '';
         } else if (e.ctrlKey && !e.altKey && ['c', 'd', 'l'].includes(e.key.toLowerCase()) && !(e.key.toLowerCase() === 'c' && i.selectionStart !== i.selectionEnd)) {
             e.preventDefault();
-            if (e.key.toLowerCase() === 'l') { meu.texto = ''; termEscrever(''); } else termEnviar(e.key.toLowerCase() === 'c' ? '\x03' : '\x04');
-        } else if (e.key === 'Tab') { e.preventDefault(); if (!sistema) { termEnviar(i.value + '\t'); i.value = ''; } }   // sem TTY o Windows nao completa com Tab
-    });
+            if (e.key.toLowerCase() === 'l') termLimpar(); else termEnviar(e.key.toLowerCase() === 'c' ? '\x03' : '\x04');
+        } else if (e.key === 'Tab') {
+            e.preventDefault();
+            if (!sistema) { termEnviar(i.value + '\t'); i.value = ''; }
+            else if (meu.ciclo && i.value === meu.ciclo.valor) {   // Tab de novo: proxima opcao (Shift+Tab volta), como no PowerShell
+                const c = meu.ciclo, n = c.lista.length;
+                c.pos = (c.pos + (e.shiftKey ? n - 1 : 1)) % n;
+                i.value = c.valor = c.antes + c.lista[c.pos];
+            } else if (sock.readyState === 1) { meu.pedido = i.value; sock.send(JSON.stringify({ t: 'completar', d: i.value })); }
+        }
+    };
+    i.addEventListener('keydown', i.ouvinte);
+}
+// resultado do autocompletar do terminal do Windows: preenche a 1a opção; com várias, mostra a lista e o Tab seguinte passa para a próxima
+function aplicarCompletar(meu, r) {
+    if (TERM !== meu) return;
+    const i = $('#tm-in'); if (!i || i.value !== meu.pedido) return;   // digitou outra coisa enquanto a resposta vinha
+    const lista = (r && r.sugestoes) || [];
+    if (!lista.length) return;
+    i.value = r.antes + lista[0];
+    i.setSelectionRange(i.value.length, i.value.length);
+    meu.ciclo = lista.length > 1 ? { antes: r.antes, lista, pos: 0, valor: i.value } : null;
+    if (lista.length > 1) termEscrever('\n' + lista.join('   ') + '\n');
 }
 window.addEventListener('resize', () => { clearTimeout(window.TERM_RESIZE); window.TERM_RESIZE = setTimeout(termTamanho, 200); });
+
+// ---- aba Terminal (menu): terminal do Windows embutido, sem precisar abrir o modal pela tela Sistema ----
+async function abaTerminal() {
+    if ($('#term-aba')) return;   // ja montado: so remonta de verdade quando a aba troca
+    $('#m').innerHTML = `
+        <div class="card" id="term-aba">
+            <div class="secao-topo">
+                <h3>Terminal</h3>
+                <div id="term-shells" style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button class="btn on" data-shell="powershell" onclick="abrirTerminalAba('powershell')">PowerShell</button>
+                    <button class="btn" data-shell="cmd" onclick="abrirTerminalAba('cmd')">Prompt de Comando</button>
+                    <button class="btn" style="margin-left:auto;" onclick="termEnviar('\\x03')" title="Interrompe o comando que está rodando">Ctrl+C</button>
+                    <button class="btn" onclick="termLimpar()">Limpar</button>
+                </div>
+            </div>
+            <div class="mu" style="margin:4px 0 10px;">Comandos rodam no Windows com a conta que abriu o NervOS, sem passar pelas proteções do painel. Pede a sua senha de novo ao abrir.</div>
+            <pre class="log terminal" id="tm-saida" style="min-height:52vh;"></pre>
+            <div class="term-linha"><span class="term-prompt">›</span><input id="tm-in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite um comando e Enter (↑ ↓ = histórico, Tab = completar)" disabled></div>
+            <div id="tm-aviso" class="mu">Conectando…</div>
+        </div>`;
+    abrirTerminalAba('powershell');
+}
+function abrirTerminalAba(shellId) {
+    document.querySelectorAll('#term-shells button[data-shell]').forEach(b => b.classList.toggle('on', b.dataset.shell === shellId));
+    conectarTerminal('/api/sistema/terminal?shell=' + encodeURIComponent(shellId), true);
+}
 
 async function logs(id) {
     modalLogs(String(id).slice(0, 12), () => api(`/api/containers/${id}/logs`), `/api/containers/${id}/logs/ao-vivo`);
@@ -1308,10 +1370,13 @@ function modalUsuario(usuario) {
         <input id="us-senha" type="password" autocomplete="new-password">
         ${eu ? '' : `<label class="check"><input id="us-trocar" type="checkbox" checked> ${u ? 'Se trocar a senha: pedir para a pessoa criar a dela no próximo acesso' : 'Pedir para a pessoa criar a própria senha no primeiro acesso'}</label>`}
         <label class="check"><input id="us-ativo" type="checkbox" ${!u || u.ativo ? 'checked' : ''} ${eu ? 'disabled' : ''}> Conta ativa (pode entrar no painel)</label>
+        ${ME.perfil && ME.perfil.id === 'admin' ? `<label class="check"><input id="us-terminal" type="checkbox" ${u && (u.permissoesExtra || []).includes('sistema.terminal') ? 'checked' : ''}> Pode abrir o terminal do Windows do servidor, mesmo sem ser Administrador <span class="tag" title="Dá controle total do servidor">sensível</span></label>` : ''}
         ${eu ? '<div class="mu">Esta é a sua conta: se tirar seu próprio acesso de administrador, você perde esta tela.</div>' : ''}`,
         'Salvar', async () => {
             const corpo = { perfil: $('#us-perfil').value, ativo: $('#us-ativo').checked, trocarSenha: !!($('#us-trocar') || {}).checked };
             if ($('#us-senha').value) corpo.senha = $('#us-senha').value;
+            // so o checkbox do terminal e exposto aqui, entao a lista de permissoesExtra tem so esse 1 item hoje
+            if (ME.perfil && ME.perfil.id === 'admin') corpo.permissoesExtra = $('#us-terminal').checked ? ['sistema.terminal'] : [];
             if (u) await api('/api/usuarios/' + encodeURIComponent(u.usuario), { method: 'PUT', body: JSON.stringify(corpo) });
             else await api('/api/usuarios', { method: 'POST', body: JSON.stringify({ ...corpo, usuario: $('#us-nome').value, senha: $('#us-senha').value }) });
             if (eu) await atualizarSessao(); else render();
@@ -1460,10 +1525,6 @@ async function modalSistema() {
         <div class="sec">Estado lembrado <span class="mu">o que você deixou ligado volta ligado; o que deixou desligado continua desligado</span></div>
         <div class="mu" style="margin-bottom:4px;">Apps do sistema</div><div>${lista(s.apps)}</div>
         <div class="mu" style="margin:8px 0 4px;">Containers (alterados pelo NervOS)</div><div>${lista(s.containers)}</div>
-        ${ME.perfil && ME.perfil.id === 'admin' && (s.shells || []).length ? `
-        <div class="sec">Terminal do Windows <span class="mu">só Administrador · pede a sua senha de novo</span></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">${s.shells.map(sh => `<button class="btn" style="margin:0;" onclick="terminalWindows(${q(sh.id)}, ${q(sh.nome)})">${esc(sh.nome)}</button>`).join('')}</div>
-        <div class="mu">Comandos rodam no servidor com a conta que abriu o NervOS, sem passar pelas proteções do painel. Use só quando precisar.</div>` : ''}
         ${ME.perfil && ME.perfil.id === 'admin' ? `
         <div class="sec">Configuração do NervOS <span class="mu">usuários, perfis, projetos, bibliotecas, tarefas e ajustes num arquivo só</span></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -2277,6 +2338,7 @@ Object.assign(V, {
         }
         desenharAtalhos();
     },
+    async terminal() { await abaTerminal(); },
     async graficos() {
         if (!$('#graf')) {
             $('#m').innerHTML = `

@@ -391,6 +391,9 @@ code { font: 12px var(--mono); color: var(--or); }
 .g-periodo { display: flex; gap: 0; }
 .g-periodo .btn { margin: 0; border-radius: 0; }
 .g-periodo .btn.on { background: var(--ac2); border-color: var(--ac2); color: #fff; }
+
+/* ---------- terminal (aba) ---------- */
+#term-shells .btn.on { background: var(--ac2); border-color: var(--ac2); color: #fff; }
 .g-titulo { margin: 16px 0 6px; font: 700 15px var(--serif); }
 .g-sub { margin: 0 0 6px; }
 .g-caixa { min-height: 60px; }

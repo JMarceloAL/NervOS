@@ -114,13 +114,16 @@ sozinha se a pessoa sair, trocar a senha ou perder a permissão. Até 4 terminai
 Abre um **PowerShell** ou **Prompt de Comando** do servidor no navegador, para resolver algo no Windows sem precisar
 de acesso remoto. Os comandos rodam com a conta que abriu o NervOS e **não passam pelas proteções do painel**
 (pastas liberadas, pasta do NervOS, processos críticos): use só quando precisar.
-- Por segurança, só o perfil **Administrador** abre (nenhuma permissão de perfil libera) e a sua **senha é pedida de
-  novo** a cada abertura: alguém com a sessão aberta no seu navegador ou com o token não consegue usar sem a senha.
-  3 senhas erradas fecham a conexão. Abrir, fechar e errar a senha ficam no registro de atividades.
-- Funciona em modo linha: digite o comando e Enter (↑/↓ = histórico). Não tem Tab para completar, programas que
-  pedem confirmação interativa (S/N) ou abrem janela não funcionam (use `-Force`/`/Y`, ex.: `Remove-Item x -Force`).
-- **Ctrl+C** não consegue interromper só o comando (o Windows não permite sem console): o shell é fechado e aberto
-  de novo, voltando para a pasta inicial (a pasta do usuário).
+- Por segurança, só abre quem é **Administrador** ou recebeu a permissão **Abrir o terminal do Windows** (dada só
+  por um Administrador), e a sua **senha é pedida de novo** a cada abertura: alguém com a sessão aberta no seu navegador
+  ou com o token não consegue usar sem a senha. 3 senhas erradas fecham a conexão. Abrir, fechar, os comandos e as
+  senhas erradas ficam no registro de atividades.
+- Funciona em modo linha: digite o comando e Enter (↑/↓ = histórico). Programas que pedem confirmação interativa (S/N)
+  ou abrem janela não funcionam (use `-Force`/`/Y`, ex.: `Remove-Item x -Force`).
+- **Tab** completa comandos e nomes da pasta atual (sem diferenciar maiúsculas): `cd S` + Tab vira `cd Server\`. Depois de
+  `cd`, `pushd` e `rd` só aparecem pastas. Com várias opções, a lista aparece na tela e cada Tab passa para a próxima
+  (Shift+Tab volta). Se nenhum nome começar com o texto, procura nomes que tenham o texto em qualquer parte.
+- **Ctrl+C** interrompe o comando que está rodando; a pasta atual continua a mesma.
 - A conexão fecha se você sair, trocar a senha ou deixar de ser Administrador; ao fechar a janela ou o NervOS,
   o shell e os programas abertos por ele são encerrados. Até 2 terminais do Windows por usuário.
 

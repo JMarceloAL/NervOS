@@ -30,7 +30,8 @@ const PERMISSOES = [
   { id: 'atividades.ver', grupo: 'Administração', nome: 'Ver o registro de atividades' },
   { id: 'usuarios.gerenciar', grupo: 'Administração', nome: 'Gerenciar usuários e perfis', perigosa: true },
   { id: 'sistema.gerenciar', grupo: 'Administração', nome: 'Reiniciar o NervOS e configurar a inicialização', perigosa: true },
-  { id: 'sistema.windows', grupo: 'Administração', nome: 'Reiniciar e desligar o Windows (tarefas agendadas)', perigosa: true }
+  { id: 'sistema.windows', grupo: 'Administração', nome: 'Reiniciar e desligar o Windows (tarefas agendadas)', perigosa: true },
+  { id: 'sistema.terminal', grupo: 'Administração', nome: 'Abrir o terminal do Windows do servidor (PowerShell/CMD)', perigosa: true }
 ];
 const IDS = new Set(PERMISSOES.map(p => p.id));
 const ADMIN = 'admin';   // perfil fixo com todas as permissoes
@@ -137,7 +138,9 @@ const montarUsuario = (dados, u) => {
   const perfil = dados.perfis.find(p => p.id === u.perfil);
   // a pasta do NervOS so e liberada para o perfil Administrador (nem como raiz de outro perfil)
   const protegidas = perfil && perfil.id === ADMIN ? [] : config.PROTEGIDAS;
-  const user = { usuario: u.usuario, perfil: perfil ? { id: perfil.id, nome: perfil.nome } : null, permissoes: new Set(permissoesDo(perfil)), pastas: [], protegidas, apps: appsDo(perfil), trocarSenha: !!u.trocarSenha };
+  // permissoes extras liberadas direto no usuario (sem precisar mudar o perfil dele todo) - so o Administrador concede
+  const extra = Array.isArray(u.permissoesExtra) ? u.permissoesExtra.filter(p => IDS.has(p)) : [];
+  const user = { usuario: u.usuario, perfil: perfil ? { id: perfil.id, nome: perfil.nome } : null, permissoes: new Set([...permissoesDo(perfil), ...extra]), pastas: [], protegidas, apps: appsDo(perfil), trocarSenha: !!u.trocarSenha };
   user.pastas = pastasDo(perfil).filter(p => !protegido(p, user));
   return user;
 };
