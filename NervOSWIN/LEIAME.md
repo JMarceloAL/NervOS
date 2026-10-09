@@ -29,6 +29,9 @@ A pasta `.nervos-lixeira` não aparece na aba Arquivos nem entra nos `.zip`. O �
   (as sessões ficam em `sessoes.json`, que guarda só o hash dos tokens). A página espera e recarrega sozinha.
   Os apps da aba Projetos reiniciam junto; containers Docker não são afetados.
   Funciona com o `iniciar.bat` (ele reabre o NervOS), com pm2 e com `node server.js` direto (abre uma janela nova).
+- **Parar NervOS** (ao lado de Reiniciar): desliga o NervOS de vez, depois de confirmar. O painel sai do ar para todos, os apps da aba Projetos
+  param junto e os containers Docker continuam rodando. A janela do `iniciar.bat` fecha sozinha; para ligar de novo,
+  abra o `iniciar.bat` no servidor. Rodando pelo pm2 o botão fica desativado (use `pm2 stop`).
 - **Porta do painel**: digite a nova porta e clique em **Mudar porta**. O NervOS confere se ela está livre
   e não é de nenhum projeto, salva em `nervos.json` e reinicia nela; a página vai junto, já logada.
   Prioridade: porta do painel > `PORT` do `iniciar.bat` > 8080. **Voltar para…** desfaz.
@@ -255,6 +258,13 @@ formato do Portainer (v2 ou v3), o padrão usado pela comunidade.
   HEIC, AVIF...), entre outros. A primeira conta criada vira a conta do painel. Preencha a **chave secreta das
   sessões** na instalação para o login não cair a cada reinício. Os arquivos são apagados sozinhos (padrão: 24 h).
 - MeTube e yt-dlp Web UI não têm login: qualquer pessoa da rede consegue usar. Não exponha essas portas na internet.
+
+### Comunicação (`bibliotecas/comunicacao.json`)
+- **TeamSpeak 6**: servidor de voz com canais, chat, câmera e compartilhamento de tela (grátis até 32 pessoas).
+  Todos usam o cliente TeamSpeak 6 e conectam em `IP-DO-SERVIDOR` (porta 9987/udp; 30033/tcp para arquivos).
+  Na primeira execução, a chave de administrador (linha com `token`) aparece nos **Logs** do container: no
+  cliente, use **Usar chave de privilégio**. Aponte o volume `/var/tsserver` para uma pasta do PC (ex.: `D:\TeamSpeak`).
+- Para amigos de fora da rede, libere 9987 UDP e 30033 TCP no firewall do Windows e no roteador.
 
 Para incluir um app no catálogo próprio, adicione um item em `src/catalogo.js`:
 `{ id, nome, desc, imagem, portas: { portaContainer: portaPC }, vol: ["/pasta/dados"] }`

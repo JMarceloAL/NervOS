@@ -245,11 +245,68 @@ const cardContainer = (c, completo) => `
         ${camadaCarregando('c:' + c.id)}
     </div>`;
 
+// ---- apps de docker-compose (ex.: jitsi-web-1, jitsi-jvb-1...): um card so, com abinha para ver cada container ----
+const EXPANDIDOS = new Set();   // nomes dos grupos abertos (a lista se redesenha a cada 4 s)
+const agruparContainers = l => {
+    const grupos = new Map();
+    l.forEach(c => { if (c.grupo) grupos.set(c.grupo, [...(grupos.get(c.grupo) || []), c]); });
+    const vistos = new Set();
+    return l.flatMap(c => {
+        const g = c.grupo && grupos.get(c.grupo);
+        if (!g || g.length < 2) return [c];
+        if (vistos.has(c.grupo)) return [];
+        vistos.add(c.grupo);
+        return [{ nome: c.grupo, membros: g, rodando: g.filter(m => m.estado === 'running').length }];
+    });
+};
+const acharGrupo = nome => ['dk', 'cont'].map(k => (DADOS[k] || []).find(x => x.membros && x.nome === nome)).find(Boolean);
+function alternarGrupo(nome) {
+    EXPANDIDOS.has(nome) ? EXPANDIDOS.delete(nome) : EXPANDIDOS.add(nome);
+    redesenharCards();
+}
+// iniciar / parar / reiniciar o app inteiro: a acao vale para todos os containers do grupo
+function acaoGrupo(nome, a) {
+    const g = acharGrupo(nome); if (!g) return;
+    const alvos = g.membros.filter(m => a === 'start' ? m.estado !== 'running' : a === 'stop' ? m.estado === 'running' : true);
+    return comCarregando('g:' + nome, a, async () => {
+        const r = await Promise.allSettled(alvos.map(m => api(`/api/containers/${m.id}/${a}`, { method: 'POST' })));
+        const falhas = r.filter(x => x.status === 'rejected' && x.reason).map(x => x.reason.message);
+        if (falhas.length) throw new Error(falhas.join('\n'));
+    });
+}
+const cardGrupo = (g, completo) => {
+    const n = g.membros.length, aberto = EXPANDIDOS.has(g.nome), nm = q(g.nome);
+    const estado = g.rodando === n ? pill(true) : !g.rodando ? pill(false) : `<span class="status-pill parcial">${g.rodando}/${n} online</span>`;
+    const servicos = g.membros.map(m => m.servico || m.nome).join(', ');
+    const controles = pode('containers.controlar') ? (g.rodando
+        ? `${g.rodando < n ? `<button class="btn p" onclick="acaoGrupo(${nm},'start')">Iniciar todos</button>` : ''}<button class=btn onclick="acaoGrupo(${nm},'restart')">Reiniciar</button><button class=btn onclick="acaoGrupo(${nm},'stop')">Parar</button>`
+        : `<button class="btn p" onclick="acaoGrupo(${nm},'start')">Iniciar</button>`) : '';
+    return `
+    <div class="card app-mini grupo${aberto ? ' aberto' : ''}${classeCard('g:' + g.nome)}">
+        <div class="topo"><h3 title="${esc(g.nome)}">${esc(g.nome)}</h3>${estado}</div>
+        <div class="mu linha1" title="${esc(servicos)}">${n} containers · ${esc(servicos)}</div>
+        <div class="mu linha1">${g.rodando === n ? 'Todos rodando' : g.rodando ? `${g.rodando} de ${n} rodando` : 'Todos parados'}</div>
+        ${g.membros.some(m => m.atualizacao) ? '<span class="selo-atualizacao" title="Algum container deste app tem versão mais nova">⬆ atualização disponível</span>' : ''}
+        <div class="acoes">${g.membros.filter(m => m.estado === 'running').map(botoesWeb).join('')}${controles}</div>
+        ${aberto ? `<div class="grid apps-grid grupo-membros">${g.membros.map(m => cardContainer(m, completo)).join('')}</div>` : ''}
+        <button class="aba-grupo" onclick="alternarGrupo(${nm})" aria-expanded="${aberto}">${aberto ? '▴ recolher' : `▾ ver os ${n} containers`}</button>
+        ${camadaCarregando('g:' + g.nome)}
+    </div>`;
+};
+
+const textoContainer = c => [c.nome, c.imagem, c.status, c.grupo, ...(c.portas || [])].join(' ');
+const SECAO_CONTAINERS = completo => ({
+    vazio: 'Nenhum container no Docker ainda. Instale apps pela Loja.',
+    on: x => x.membros ? x.rodando > 0 : x.estado === 'running',
+    texto: x => x.membros ? x.membros.map(textoContainer).join(' ') : textoContainer(x),
+    card: x => x.membros ? cardGrupo(x, completo) : cardContainer(x, completo)
+});
+
 const SECOES = {
     sis: { vazio: 'Nenhum app do sistema cadastrado.', on: p => p.status === 'running', texto: p => [p.nome, p.pasta, p.porta].join(' '), card: cardProjeto, aba: 'projetos', limite: 12 },
-    dk: { vazio: 'Nenhum container no Docker ainda. Instale apps pela Loja.', on: c => c.estado === 'running', texto: c => [c.nome, c.imagem, c.status, ...(c.portas || [])].join(' '), card: c => cardContainer(c, false), aba: 'apps', limite: 12 },
+    dk: { ...SECAO_CONTAINERS(false), aba: 'apps', limite: 12 },
     proj: { vazio: 'Nenhum projeto adicionado ainda.', on: p => p.status === 'running', texto: p => [p.nome, p.pasta, p.porta].join(' '), card: cardProjeto },
-    cont: { vazio: 'Nenhum container no Docker ainda. Instale apps pela Loja.', on: c => c.estado === 'running', texto: c => [c.nome, c.imagem, c.status, ...(c.portas || [])].join(' '), card: c => cardContainer(c, true) }
+    cont: SECAO_CONTAINERS(true)
 };
 const FILTROS = {}, DADOS = {};
 
@@ -447,7 +504,7 @@ const V = {
         if (s) desenharStatus(s);
         if (apps) { DADOS.sis = apps.filter(p => p.tipo === 'local'); desenharLista('sis'); }
         if (dockerApps && dockerApps.erroDocker) { await statusDocker(); mostrarAvisosDocker(); }
-        else if (dockerApps) { DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker(); DADOS.dk = dockerApps; desenharLista('dk'); }
+        else if (dockerApps) { DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker(); DADOS.dk = agruparContainers(dockerApps); desenharLista('dk'); }
     },
     async apps() {
         let l = null, falha = null;
@@ -455,7 +512,7 @@ const V = {
         if (!$('#cont')) $('#m').innerHTML = `<div id="cont" class="card" style="min-width:0;"><div class="secao-topo"><h3>Containers</h3>${barraFiltro('cont')}<button class="btn" style="margin:0;" onclick="verificarAtualizacoes(this)" title="Procura versões novas das imagens (também é feito sozinho a cada 6 h)">Verificar atualizações</button>${ME.todosApps ? '<button class="btn" style="margin:0;" onclick="modalRecursos()" title="Espaço usado pelo Docker: imagens, volumes e redes">Imagens e volumes</button>' : ''}</div>${areaLista('cont')}</div>`;
         if (falha) { await statusDocker(); mostrarAvisosDocker(); return; }
         DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker();
-        DADOS.cont = l; desenharLista('cont');
+        DADOS.cont = agruparContainers(l); desenharLista('cont');
     },
     async loja() {
         $('#m').innerHTML = `
@@ -1533,6 +1590,15 @@ async function modalSistema() {
         </div>
         <div class="mu">Use para migrar de máquina ou depois de formatar. O arquivo tem os hashes das senhas: guarde em lugar seguro. Não leva as sessões, os gráficos nem o registro de atividades.</div>` : ''}`,
         'Reiniciar NervOS', reiniciarNervos, 'modal-md');
+    // Parar NervOS fica no rodape, entre Cancelar e Reiniciar (tem confirmacao propria)
+    const parar = document.createElement('button');
+    parar.className = 'btn d';
+    parar.style.margin = '0';
+    parar.textContent = 'Parar NervOS';
+    if (s.modo === 'pm2') { parar.disabled = true; parar.title = 'Rodando pelo pm2: use "pm2 stop" no servidor'; }
+    else parar.onclick = () => confirmarPararNervos(!!s.iniciaComWindows);
+    const ok = $('#cf-ok');
+    if (ok) ok.before(parar);
 }
 
 // ---- backup / restauracao da configuracao (so o perfil Administrador) ----
@@ -1619,6 +1685,35 @@ async function reiniciarNervos() {
     const antes = (await api('/api/sistema')).iniciadoEm;
     await api('/api/sistema/reiniciar', { method: 'POST' });
     esperarNervos('Reiniciando o NervOS…', antes);
+}
+
+// parar e diferente de reiniciar: ninguem consegue religar pelo painel, entao pede confirmacao
+function confirmarPararNervos(comWindows) {
+    modalConfirmar('Parar o NervOS', `
+        <p>Tem certeza que quer <b>parar o NervOS</b>?</p>
+        <ul class="mu" style="margin:0 0 8px;padding-left:18px;">
+            <li>O painel sai do ar para todos os usuários.</li>
+            <li>Os apps do sistema (aba Projetos) param junto; os containers Docker continuam rodando.</li>
+            <li>Tarefas agendadas não rodam enquanto ele estiver parado.</li>
+            <li><b>Não dá para ligar de novo pelo painel</b>: é preciso abrir o <code>iniciar.bat</code> no servidor${comWindows ? ' (ou reiniciar o Windows, já que ele abre com o Windows)' : ''}.</li>
+        </ul>`,
+        'Sim, parar o NervOS', async () => {
+            await api('/api/sistema/parar', { method: 'POST' });
+            nervosParado();
+        });
+    const ok = $('#cf-ok');
+    if (ok) { ok.classList.remove('p'); ok.classList.add('d'); }
+    const voltar = document.querySelector('#confirm-modal .modal-f .btn:not(.d)');
+    if (voltar) { voltar.textContent = 'Voltar'; voltar.onclick = () => modalSistema(); voltar.focus(); }   // foco no Voltar: Enter nao para sem querer
+}
+
+function nervosParado() {
+    fecharConfirmar();
+    clearInterval(timer);
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="modal modal-sm"><div class="modal-b" style="text-align:center;"><h3>NervOS parado</h3><div class="mu">O painel foi desligado. Para ligar de novo, abra o <code>iniciar.bat</code> no servidor e depois atualize esta página.</div></div></div>`;
+    document.body.appendChild(bg);
 }
 
 async function mudarPorta(padrao) {

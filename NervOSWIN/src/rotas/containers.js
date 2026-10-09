@@ -28,6 +28,7 @@ router.get('/containers', exigir('containers.ver'), dk(async (req, res) => {
     id: c.Id.slice(0, 12), nome: c.Names[0].slice(1), imagem: c.Image, estado: c.State, status: c.Status,
     portas: [...new Set(c.Ports.filter(p => p.PublicPort && p.Type === 'tcp').map(p => p.PublicPort))].sort((x, y) => x - y).slice(0, 6),
     web: c.Labels['painel.web'] || '', projeto: c.Labels['painel.projeto'] === '1',
+    grupo: c.Labels['com.docker.compose.project'] || '', servico: c.Labels['com.docker.compose.service'] || '',   // docker-compose: varios containers, um app
     atualizacao: atualizacoes.disponivel(c.Image), atualizavel: atualizacoes.atualizavel(c.Image)
   })).filter(c => podeApp(req.user, 'container', c.nome)));   // perfis com apps escolhidos so veem esses
 }));

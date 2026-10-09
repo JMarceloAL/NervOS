@@ -1,0 +1,24 @@
+{
+  "nome": "Comunicação",
+  "version": "3",
+  "templates": [
+    {
+      "type": 1,
+      "name": "teamspeak6",
+      "title": "TeamSpeak 6 (servidor)",
+      "description": "Servidor de voz parecido com o Discord: canais fixos, chat de texto, câmera e compartilhamento de tela. Leve e grátis para até 32 pessoas conectadas ao mesmo tempo.",
+      "note": "Todos precisam do cliente TeamSpeak 6 (teamspeak.com); o cliente 3 não mostra câmera nem tela. Conecte pelo cliente em IP-DO-SERVIDOR (porta 9987); o servidor não tem página web, então não abre pelo navegador. Na primeira execução, abra os Logs do container e copie a chave de administrador (linha com \"token\"): no cliente, use Permissões > Usar chave de privilégio para virar admin do servidor. Dados e configurações ficam em /var/tsserver: aponte esse volume para uma pasta do PC (ex.: D:\\TeamSpeak) para não perder nada. Para amigos de fora da sua rede, libere no roteador a porta 9987/UDP e a 30033/TCP (envio de arquivos).",
+      "categories": ["Comunicação", "Jogos"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/teamspeak.png",
+      "image": "teamspeaksystems/teamspeak6-server:latest",
+      "ports": ["9987:9987/udp", "30033:30033/tcp"],
+      "volumes": [{ "container": "/var/tsserver" }],
+      "env": [
+        { "name": "TSSERVER_LICENSE_ACCEPTED", "label": "Aceitar a licença do TeamSpeak", "select": [{ "text": "Aceito (obrigatório)", "value": "accept", "default": true }] },
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
+      ],
+      "restart_policy": "unless-stopped"
+    }
+  ]
+}
