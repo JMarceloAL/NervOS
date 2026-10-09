@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-BR">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>NervOS | Login</title>
+    <link rel="icon" href="img/icon_nerv.png">
+    <link rel="stylesheet" href="css/styles.css">
+</head>
+
+<body>
+    <div id="login">
+        <div class="stripe"></div>
+        <img class="logo" src="img/icon_nerv.png" alt="NERV">
+        <h1>NervOS</h1>
+        <p class="sub">Central de controle do servidor</p>
+        <input id="usuario" type="text" placeholder="Usuário" autocomplete="username" autofocus>
+        <input id="senha" type="password" placeholder="Senha" autocomplete="current-password">
+        <button class="btn p" onclick="entrar()">Entrar</button>
+        <div id="lerr" class="mu"></div>
+    </div>
+
+    <script src="js/app.js"></script>
+</body>
+
+</html>
