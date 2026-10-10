@@ -406,8 +406,6 @@ code { font: 12px var(--mono); color: var(--or); }
 .g-periodo .btn { margin: 0; border-radius: 0; }
 .g-periodo .btn.on { background: var(--ac2); border-color: var(--ac2); color: #fff; }
 
-/* ---------- terminal (aba) ---------- */
-#term-shells .btn.on { background: var(--ac2); border-color: var(--ac2); color: #fff; }
 .g-titulo { margin: 16px 0 6px; font: 700 15px var(--serif); }
 .g-sub { margin: 0 0 6px; }
 .g-caixa { min-height: 60px; }
@@ -471,13 +469,46 @@ code { font: 12px var(--mono); color: var(--or); }
 .dk-tabela { max-height: 36vh; }
 .modal-b .stat-grid .big { font-size: 28px; }
 
-/* ---------- terminal do container ---------- */
-.modal-b pre.terminal { white-space: pre-wrap; word-break: break-all; color: #e8e2da; background: #000; }
+/* ---------- terminal (aba com varios terminais) ---------- */
+#term-aba { --term-fonte: 13px; }
+.term-topo { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; border-bottom: 1px solid var(--bd); }
+.term-abas { display: flex; gap: 2px; flex: 1 1 300px; min-width: 0; overflow-x: auto; }
+.term-aba { display: flex; align-items: center; gap: 6px; max-width: 240px; padding: 7px 6px 7px 10px; border: 1px solid var(--bd); border-bottom: none; background: #0a0a0b; color: var(--mu); font: 13px var(--mono); white-space: nowrap; cursor: pointer; user-select: none; }
+.term-aba.on { background: #000; color: var(--tx); box-shadow: inset 0 2px 0 var(--ac2); }
+.term-aba.novo .term-aba-nome { color: var(--or); }
+.term-aba-nome { overflow: hidden; text-overflow: ellipsis; }
+.term-x { padding: 0 3px; background: none; border: none; color: var(--mu); font-size: 12px; cursor: pointer; }
+.term-x:hover { color: var(--rd); }
+.term-bola { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--mu); }
+.term-bola.pronto { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.term-bola.conectando, .term-bola.senha { background: var(--or); }
+.term-bola.fechado { background: #4a3a3a; }
+.term-novo { position: relative; display: flex; gap: 6px; flex-wrap: wrap; padding-bottom: 6px; }
+.term-novo .btn, .term-ferr .btn { margin: 0; }
+.term-menu { position: absolute; top: 100%; right: 0; z-index: 20; min-width: 260px; max-height: 50vh; overflow: auto; background: var(--pn); border: 1px solid var(--bd); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6); }
+.term-menu button { display: block; width: 100%; padding: 8px 10px; background: none; border: none; border-bottom: 1px solid #1a1212; color: var(--tx); font: 13px var(--mono); text-align: left; cursor: pointer; }
+.term-menu button:hover { background: rgba(251, 0, 0, 0.12); }
+.term-ferr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.term-ferr .btn.on { background: var(--ac2); border-color: var(--ac2); color: #fff; }
+.term-sep { flex: 1; }
+.term-dica { margin: 0 0 8px; }
+.term-vazio { padding: 40px 0; text-align: center; }
+.term-paineis { display: grid; gap: 10px; }
+.term-paineis.lado { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+.term-painel { display: none; flex-direction: column; gap: 6px; min-width: 0; }
+.term-painel.on, .term-paineis.lado .term-painel { display: flex; }
+.term-painel-topo { display: none; align-items: center; justify-content: space-between; color: var(--mu); font: 12px var(--mono); }
+.term-paineis.lado .term-painel-topo { display: flex; }
+.term-paineis.lado .term-painel.on .term-painel-topo { color: var(--tx); }
+.term-paineis.lado .term-painel.on pre.terminal { border-color: var(--ac2); }
+pre.log.terminal { height: 58vh; max-height: none; margin: 0; color: #d8cfc6; background: #000; font-size: var(--term-fonte, 13px); line-height: 1.5; word-break: break-all; }
+.term-paineis.lado pre.log.terminal { height: 42vh; }
 .term-linha { display: flex; align-items: center; gap: 8px; }
-.term-linha input { flex: 1; margin: 0; }
-.term-linha input:disabled { opacity: 0.5; }
+.term-linha input, .term-linha textarea { flex: 1; margin: 0; }
+.term-linha textarea { min-height: 0; padding: 8px 10px; font-size: var(--term-fonte, 13px); line-height: 1.4; resize: none; overflow-y: auto; }
+.term-linha input:disabled, .term-linha textarea:disabled { opacity: 0.5; }
 .term-prompt { color: var(--ok); font: 700 18px var(--mono); }
-#tm-aviso:not(:empty) { margin-top: 6px; }
+@media (max-width: 700px) { .term-paineis.lado { grid-template-columns: 1fr; } pre.log.terminal { height: 55dvh; } }
 
 /* ---------- Meus apps ---------- */
 .atalho .acoes { align-items: center; }

@@ -105,23 +105,38 @@ variáveis, pastas, volumes e política de reinício. Se algo der errado, o cont
 O NervOS verifica sozinho a cada 6 h (ou em **Verificar atualizações**) e marca "⬆ atualização disponível".
 Permissão: "Atualizar containers".
 
+## Aba Terminal (vários terminais)
+A aba **Terminal** abre vários terminais ao mesmo tempo, cada um numa aba: **+ PowerShell**, **+ CMD** e
+**+ Container** (escolhe um container ligado). O botão **Terminal** de um container na aba Containers também abre
+uma aba aqui. Os terminais continuam abertos ao ir para outra aba do painel (o menu mostra quantos estão abertos)
+e só fecham no ✕, ao sair ou ao recarregar a página.
+- Enter roda o comando, **Shift+Enter** quebra a linha (vários comandos de uma vez), ↑/↓ = histórico (compartilhado
+  entre terminais do mesmo tipo), Tab completa, Ctrl+C interrompe, Ctrl+L limpa, **Alt+1…9** troca de terminal.
+- Clique duplo na aba renomeia. **Duplicar** abre outro terminal igual, na mesma pasta. **Lado a lado** mostra todos
+  juntos. **A− / A+** muda o tamanho da letra. **Copiar** e **Salvar .txt** pegam todo o texto do terminal.
+- Mostra as cores dos programas (ex.: `ls --color` nos containers); erros do Windows aparecem em vermelho.
+  Se a conexão cair, o link **Reabrir** conecta de novo no mesmo terminal.
+- A aba aparece para quem pode abrir o terminal do Windows ou o dos containers.
+
 ## Terminal dos containers
 O botão **Terminal** (container ligado) abre um shell dentro do container (`bash`, ou `sh` nas imagens mínimas).
 Digite o comando e Enter; ↑/↓ trazem os comandos anteriores, Ctrl+C interrompe e Ctrl+L limpa a tela.
 Funciona em modo linha: programas de tela cheia (vim, nano, top) não funcionam aqui.
 Permissão **sensível** "Abrir o terminal dos containers": quem tem pode fazer qualquer coisa dentro do container
 (e com pastas do PC montadas, nelas também). Abrir o terminal fica no registro de atividades. A conexão fecha
-sozinha se a pessoa sair, trocar a senha ou perder a permissão. Até 4 terminais abertos por usuário.
+sozinha se a pessoa sair, trocar a senha ou perder a permissão. Até 8 terminais de container abertos por usuário.
 
-## Terminal do Windows (botão **Sistema**, só o perfil Administrador)
+## Terminal do Windows (aba **Terminal**, só o perfil Administrador)
 Abre um **PowerShell** ou **Prompt de Comando** do servidor no navegador, para resolver algo no Windows sem precisar
 de acesso remoto. Os comandos rodam com a conta que abriu o NervOS e **não passam pelas proteções do painel**
 (pastas liberadas, pasta do NervOS, processos críticos): use só quando precisar.
 - Por segurança, só abre quem é **Administrador** ou recebeu a permissão **Abrir o terminal do Windows** (dada só
   por um Administrador), e a sua **senha é pedida de novo** a cada abertura: alguém com a sessão aberta no seu navegador
   ou com o token não consegue usar sem a senha. 3 senhas erradas fecham a conexão. Abrir, fechar, os comandos e as
-  senhas erradas ficam no registro de atividades.
-- Funciona em modo linha: digite o comando e Enter (↑/↓ = histórico). Programas que pedem confirmação interativa (S/N)
+  senhas erradas ficam no registro de atividades. Até 6 terminais do Windows abertos por usuário; a senha é pedida
+  em cada um.
+- Funciona em modo linha: digite o comando e Enter (↑/↓ = histórico, Tab completa pastas, arquivos, comandos e
+  programas do PATH). Programas que pedem confirmação interativa (S/N)
   ou abrem janela não funcionam (use `-Force`/`/Y`, ex.: `Remove-Item x -Force`).
 - **Tab** completa comandos e nomes da pasta atual (sem diferenciar maiúsculas): `cd S` + Tab vira `cd Server\`. Depois de
   `cd`, `pushd` e `rd` só aparecem pastas. Com várias opções, a lista aparece na tela e cada Tab passa para a próxima

@@ -3,8 +3,8 @@
 // guarda a pasta atual entre um comando e o seguinte (por isso "cd" funciona normalmente).
 // Continua pedindo a senha de novo ao abrir: da controle total do servidor, mesmo para quem recebeu so a
 // permissao "sistema.terminal" (sem ser Administrador).
-// Do painel: { t: 'senha', d }, { t: 'entrada', d }, { t: 'completar', d }.
-// Para o painel: { t: 'senha' | 'senha-errada' | 'pronto' | 'saida' | 'erro' | 'fim' | 'completar', d }.
+// Do painel: { t: 'senha', d }, { t: 'entrada', d }, { t: 'completar', d }. ?pasta=... abre numa pasta (ex.: "Duplicar").
+// Para o painel: { t: 'senha' | 'senha-errada' | 'pronto' | 'saida' | 'erro' | 'fim' | 'completar' | 'pasta', d }.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -19,7 +19,7 @@ const SHELLS = ehWindows
   ? { powershell: { nome: 'PowerShell', bin: 'powershell.exe' }, cmd: { nome: 'Prompt de Comando', bin: 'cmd.exe' } }
   : { sh: { nome: 'sh', bin: 'sh' } };   // para testar fora do Windows
 const PADRAO = ehWindows ? 'powershell' : 'sh';
-const MAX_TENTATIVAS = 3, ESPERA_SENHA = 60 * 1000, MAX_POR_USUARIO = 2;
+const MAX_TENTATIVAS = 3, ESPERA_SENHA = 60 * 1000, MAX_POR_USUARIO = 6;
 const abertos = new Map();   // usuario -> quantos terminais do sistema
 const vivos = new Set();     // processos rodando agora (encerrados ao fechar o NervOS)
 // marcador interno pra descobrir a pasta atual depois do comando (\x1d = separador de grupo, nunca aparece em uso
@@ -65,8 +65,33 @@ const ambiente = () => {
 const COMANDOS_COMUNS = [
   'cd', 'dir', 'ls', 'pwd', 'cls', 'clear', 'echo', 'type', 'copy', 'move', 'del', 'erase', 'mkdir', 'md', 'rmdir', 'rd',
   'ren', 'rename', 'where', 'whoami', 'hostname', 'tasklist', 'taskkill', 'ipconfig', 'ping', 'tracert', 'netstat',
-  'git', 'npm', 'npx', 'node', 'docker', 'docker-compose', 'code', 'notepad', 'powershell', 'cmd', 'python', 'pip', 'curl'
+  'git', 'npm', 'npx', 'node', 'docker', 'docker-compose', 'code', 'notepad', 'powershell', 'cmd', 'python', 'pip', 'curl',
+  'Get-ChildItem', 'Set-Location', 'Get-Location', 'Get-Content', 'Set-Content', 'Add-Content', 'Copy-Item', 'Move-Item',
+  'Remove-Item', 'Rename-Item', 'New-Item', 'Test-Path', 'Resolve-Path', 'Get-Item', 'Get-ItemProperty', 'Get-Process',
+  'Stop-Process', 'Get-Service', 'Start-Service', 'Stop-Service', 'Restart-Service', 'Get-NetIPAddress', 'Get-NetTCPConnection',
+  'Test-NetConnection', 'Get-Command', 'Get-Help', 'Get-Alias', 'Select-String', 'Where-Object', 'Select-Object', 'Sort-Object',
+  'Measure-Object', 'Format-Table', 'Format-List', 'Out-File', 'Write-Output', 'Get-Date', 'Invoke-WebRequest', 'Invoke-RestMethod',
+  'Expand-Archive', 'Compress-Archive', 'Get-Volume', 'Get-Disk', 'Get-PSDrive', 'Get-WinEvent', 'Get-ScheduledTask', 'Get-FileHash',
+  'Get-ComputerInfo', 'Get-Acl', 'Clear-Host'
 ];
+// programas do PATH (git, python, node...) para completar a 1a palavra; lista guardada por 1 min
+let progs = [], progsEm = 0;
+const programas = () => {
+  if (Date.now() - progsEm < 60000) return progs;
+  const env = ambiente(), exts = ehWindows ? ['.exe', '.cmd', '.bat', '.com', '.ps1'] : null, vistos = new Set();
+  const pastas = String(env[Object.keys(env).find(k => k.toUpperCase() === 'PATH')] || '').split(path.delimiter).filter(Boolean);
+  for (const p of pastas.slice(0, 60)) {
+    let nomes = [];
+    try { nomes = fs.readdirSync(p); } catch { continue; }
+    for (const n of nomes) {
+      const ext = path.extname(n).toLowerCase();
+      if (exts && !exts.includes(ext)) continue;
+      vistos.add(exts ? n.slice(0, -ext.length) : n);
+    }
+  }
+  progs = [...vistos]; progsEm = Date.now();
+  return progs;
+};
 // comandos que so recebem pasta: o Tab mostra so pastas (ex.: "cd S" + Tab -> "cd Server\")
 const SO_PASTAS = new Set(['cd', 'chdir', 'set-location', 'sl', 'pushd', 'rd', 'rmdir']);
 const dividir = txt => txt.match(/"[^"]*"?|'[^']*'?|\S+/g) || [];
@@ -78,7 +103,10 @@ const completar = (texto, cwd) => {
   const antes = texto.slice(0, texto.length - atual.length);
   const semAspas = atual.replace(/^["']|["']$/g, '');
   const soPastas = partes.length > 0 && SO_PASTAS.has(partes[0].toLowerCase());
-  const comandos = partes.length === 0 && !/[\\/]/.test(semAspas) ? COMANDOS_COMUNS.filter(c => c.startsWith(semAspas.toLowerCase())) : [];
+  const inicio = semAspas.toLowerCase();
+  const comandos = partes.length === 0 && !/[\\/]/.test(semAspas) && semAspas
+    ? [...COMANDOS_COMUNS.filter(c => c.toLowerCase().startsWith(inicio)), ...ordenar(programas().filter(c => c.toLowerCase().startsWith(inicio)))]
+    : [];
   let itens = [];
   try {
     const base = semAspas.replace(/\//g, '\\');
@@ -143,11 +171,19 @@ const conectar = (c, url) => {
   if ((abertos.get(user.usuario) || 0) >= MAX_POR_USUARIO) return falhar(`Você já tem ${MAX_POR_USUARIO} terminais do Windows abertos. Feche algum antes.`);
   abertos.set(user.usuario, (abertos.get(user.usuario) || 0) + 1);
 
-  let cwdAtual = config.PASTA_TERMINAL, liberado = false, proc = null, tentativas = 0;
+  let cwdAtual = config.PASTA_TERMINAL;
+  // pasta pedida pelo painel (ex.: duplicar um terminal): so se existir; o terminal do Windows ja tem acesso total
+  const pedida = url.searchParams.get('pasta');
+  try { if (pedida && path.isAbsolute(pedida) && fs.statSync(pedida).isDirectory()) cwdAtual = pedida; } catch { }
+  let liberado = false, proc = null, tentativas = 0;
   // sem TTY o shell nao mostra prompt: o NervOS escreve um (logo ao abrir e ao fim de cada comando), como num terminal normal
   let ultimo = '\n';   // ultimo caractere mandado para a tela: o prompt sempre comeca numa linha nova
-  const saida = t => { if (!t) return; ultimo = t.slice(-1); mandar('saida', t); };
-  const prompt = () => saida((ultimo === '\n' ? '' : '\n') + (chave === 'powershell' ? `PS ${cwdAtual}> ` : `${cwdAtual}>`));
+  const saida = t => { if (!t) return; const limpo = t.replace(/\x1b\[[0-9;]*m/g, ''); if (limpo) ultimo = limpo.slice(-1); mandar('saida', t); };
+  const saidaErro = t => { if (t) saida(`\x1b[91m${t}\x1b[0m`); };   // stderr em vermelho no painel
+  const prompt = () => {
+    mandar('pasta', cwdAtual);
+    saida((ultimo === '\n' ? '' : '\n') + (chave === 'powershell' ? `\x1b[92mPS\x1b[0m \x1b[96m${cwdAtual}\x1b[0m> ` : `\x1b[96m${cwdAtual}\x1b[0m>`));
+  };
   const cabecalho = () => {
     let conta = '';
     try { conta = os.userInfo().username; } catch { }
@@ -162,9 +198,9 @@ const conectar = (c, url) => {
     const out = new StringDecoder('utf8'), err = new StringDecoder('utf8');
     const leitor = criarLeitor(saida, pasta => { if (pasta) cwdAtual = pasta; });
     p.stdout.on('data', d => leitor.escrever(out.write(d)));
-    p.stderr.on('data', d => saida(err.write(d)));
+    p.stderr.on('data', d => saidaErro(err.write(d)));
     p.stdin.on('error', () => { });
-    p.on('error', e => { vivos.delete(p); if (proc === p) { proc = null; saida(`\n[NervOS] não foi possível rodar o comando: ${e.message}\n`); prompt(); } });
+    p.on('error', e => { vivos.delete(p); if (proc === p) { proc = null; saidaErro(`\n[NervOS] não foi possível rodar o comando: ${e.message}\n`); prompt(); } });
     p.on('exit', () => { vivos.delete(p); if (proc === p) { leitor.finalizar(); proc = null; prompt(); } });
   };
 
@@ -193,11 +229,13 @@ const conectar = (c, url) => {
     if (m.t === 'completar' && typeof m.d === 'string') return mandar('completar', completar(m.d, cwdAtual));
     if (m.t !== 'entrada' || typeof m.d !== 'string') return;
     if (m.d === '\x03') {   // Ctrl+C: interrompe so o comando atual; a pasta atual continua a mesma
-      if (proc) { const velho = proc; proc = null; matarArvore(velho); saida('\n[NervOS] comando interrompido\n'); prompt(); }
+      if (proc) { const velho = proc; proc = null; matarArvore(velho); saida('\n\x1b[93m[NervOS] comando interrompido\x1b[0m\n'); prompt(); }
       return;
     }
     if (m.d === '\x04') return;   // sem um processo interativo esperando entrada agora: nao faz nada
-    const linha = m.d.replace(/[\r\n]+$/, '');
+    let linha = m.d.replace(/[\r\n]+$/, '');
+    // varias linhas (Shift+Enter no painel): o PowerShell roda como script; o cmd para na 1a quebra, entao junta com &
+    if (chave === 'cmd' && !proc) linha = linha.split(/\r?\n/).filter(l => l.trim()).join(' & ');
     if (proc) { try { proc.stdin.write(linha + '\n'); } catch { } return; }   // comando atual ainda rodando e esperando entrada (ex.: confirmacao s/n)
     if (!linha.trim()) { saida('\n'); return prompt(); }   // Enter vazio: prompt novo, como no terminal
     atividades.registrar(user.usuario, 'sistema', `terminal (${shell.nome}): ${linha.slice(0, 200)}`);

@@ -14,7 +14,7 @@ const ABAS = [
     { k: 'projetos', nome: 'Projetos', perm: 'projetos.ver' },
     { k: 'processos', nome: 'Processos', perm: 'processos.ver' },
     { k: 'arquivos', nome: 'Arquivos', perm: 'arquivos.ver' },
-    { k: 'terminal', nome: 'Terminal', perm: 'sistema.terminal' },
+    { k: 'terminal', nome: 'Terminal', perm: ['sistema.terminal', 'containers.terminal'] },
     { k: 'graficos', nome: 'Gráficos', perm: 'monitor.ver' },
     { k: 'tarefas', nome: 'Tarefas', perm: 'tarefas.gerenciar' },
     { k: 'atividades', nome: 'Atividades', perm: 'atividades.ver' },
@@ -24,6 +24,7 @@ const gb = b => b == null ? '-' : (b / 1073741824).toFixed(1) + ' GB';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const q = s => JSON.stringify(s).replace(/"/g, '&quot;');   // valor seguro dentro de onclick="..."
 const pode = p => !!ME && ME.permissoes.includes(p);
+const podeAba = a => !a.perm || [].concat(a.perm).some(pode);   // perm pode ser uma lista (basta uma)
 
 const isLoginPage = !!document.getElementById('login');
 const isPainelPage = !!document.getElementById('app');
@@ -127,8 +128,9 @@ function montarNav() {
     const u = $('#usuario-atual');
     if (u) u.innerHTML = `<b>${esc(ME.usuario)}</b><span>${esc(ME.perfil ? ME.perfil.nome : 'sem perfil')}</span>`;
     // Sistema aparece para todos: quem nao administra ve so "Minha conta" (trocar a propria senha)
-    navEl.innerHTML = ABAS.filter(a => !a.perm || pode(a.perm)).map(a => `<button data-k=${a.k} onclick="ir('${a.k}')">${a.nome}</button>`).join('')
+    navEl.innerHTML = ABAS.filter(podeAba).map(a => `<button data-k=${a.k} onclick="ir('${a.k}')">${a.nome}</button>`).join('')
         + '<button class="nav-sep" onclick="modalSistema()">Sistema</button><button onclick="sair()">Sair</button>';
+    if (TERMS.raiz) termDesenharAbas();   // mantem o contador de terminais abertos
 }
 
 // recarrega as permissoes (ex.: depois de editar o proprio usuario)
@@ -136,7 +138,7 @@ async function atualizarSessao() {
     ME = await api('/api/me');
     montarNav();
     const a = ABAS.find(x => x.k === aba);
-    ir(a && (!a.perm || pode(a.perm)) ? aba : 'inicio');
+    ir(a && podeAba(a) ? aba : 'inicio');
 }
 
 // menu recolhivel do celular (no computador o botao fica escondido pelo CSS)
@@ -152,7 +154,6 @@ if (isPainelPage) {
 }
 
 function ir(k) {
-    if (aba === 'terminal' && k !== 'terminal') fecharTerminal();
     aba = k;
     clearInterval(timer);
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
@@ -759,183 +760,363 @@ async function apagarRecurso(tipo, id, nome, b) {
     catch (e) { if (e && $('#dk-msg')) $('#dk-msg').innerHTML = `<span class="erro-txt">${esc(e.message)}</span>`; b.disabled = false; }
 }
 
-// ---- terminal do container (WebSocket + docker exec) ----
-// modo linha: digita o comando e Enter. A saida tem as cores e movimentos de cursor removidos,
-// entao programas de tela cheia (vim, top, nano) nao funcionam aqui.
-let TERM = null;
+// ---- aba Terminal: varios terminais em abas (PowerShell/cmd do Windows e containers) ----
+// Modo linha: digita o comando e Enter (Shift+Enter = nova linha). Cores ANSI aparecem; movimentos de cursor sao
+// removidos, entao programas de tela cheia (vim, top, nano) nao funcionam aqui.
+// Os terminais continuam abertos ao trocar de aba do painel; so fecham no ✕ (ou ao sair/recarregar a pagina).
+const TERMS = { lista: [], ativo: null, seq: 0, raiz: null, lado: false, fonte: 13, hist: {} };
+try { TERMS.fonte = Math.min(22, Math.max(9, Number(localStorage.termFonte) || 13)); TERMS.lado = localStorage.termLado === '1'; } catch { }
 const TERM_MAX = 200000;
-function fecharTerminal() {
-    if (TERM) { try { TERM.sock.close(); } catch { } TERM = null; }
-    const m = document.getElementById('term-modal'); if (m) m.remove();
-}
-// tira as sequencias de escape (cores, titulo da janela, cursor) que o shell manda
+const TERM_TIPOS = { powershell: 'PowerShell', cmd: 'Prompt de Comando', container: 'Container' };
+const termAtual = () => TERMS.lista.find(t => t.id === TERMS.ativo) || null;
+const termDe = id => TERMS.lista.find(t => t.id === id) || null;
+
+// tira as sequencias de escape que nao sao cor (titulo da janela, cursor, modos); as de cor (…m) ficam para o desenho
 const limparAnsi = s => s
     .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '')
-    .replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]/g, '')
+    .replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-ln-~]/g, '')
+    .replace(/\x1b\[[?<>=][0-9;]*m/g, '')
     .replace(/\x1b[()*+][A-Za-z0-9]/g, '')
     .replace(/\x1b[=>78DEHMc]/g, '');
-function termEscrever(d) {
-    if (!TERM) return;
-    let t = TERM.texto;
-    for (const ch of limparAnsi(d).replace(/\r\n/g, '\n')) {
-        if (ch === '\r') { t = t.slice(0, t.lastIndexOf('\n') + 1); TERM.voltou = true; }   // volta ao inicio da linha
-        else if (ch === '\b') { if (t && !t.endsWith('\n')) t = t.slice(0, -1); }
-        else if (ch === '\n' || ch === '\t' || ch >= ' ') t += ch;
+const ANSI_16 = ['#1c1c1c', '#e0443e', '#35e08a', '#e5c33a', '#4a8cf0', '#c66be0', '#3ac4d6', '#d8cfc6', '#7a6f68', '#ff6b61', '#6cf0ac', '#ffe066', '#7aaeff', '#e79bff', '#7ae4f0', '#ffffff'];
+const ansi256 = n => {
+    if (n < 16) return ANSI_16[n];
+    if (n >= 232) { const v = 8 + (n - 232) * 10; return `rgb(${v},${v},${v})`; }
+    n -= 16; const g = [0, 95, 135, 175, 215, 255];
+    return `rgb(${g[Math.floor(n / 36)]},${g[Math.floor(n / 6) % 6]},${g[n % 6]})`;
+};
+// texto com codigos de cor (SGR) -> HTML com <span style>; todo o texto passa por esc()
+function ansiHtml(s) {
+    let fg = null, bg = null, neg = false, sub = false, fraco = false, inv = false, out = '';
+    const partes = s.split(/\x1b\[([0-9;]*)m/);
+    for (let k = 0; k < partes.length; k++) {
+        if (k % 2 === 0) {
+            if (!partes[k]) continue;
+            const f = inv ? (bg || '#000') : fg, b = inv ? (fg || '#d8cfc6') : bg;
+            const st = (f ? `color:${f};` : '') + (b ? `background:${b};` : '') + (neg ? 'font-weight:700;' : '') + (sub ? 'text-decoration:underline;' : '') + (fraco ? 'opacity:.7;' : '');
+            out += st ? `<span style="${st}">${esc(partes[k])}</span>` : esc(partes[k]);
+            continue;
+        }
+        const c = (partes[k] || '0').split(';').map(Number);
+        for (let i = 0; i < c.length; i++) {
+            const v = c[i];
+            if (v === 0) { fg = bg = null; neg = sub = fraco = inv = false; }
+            else if (v === 1) neg = true; else if (v === 2) fraco = true; else if (v === 4) sub = true; else if (v === 7) inv = true;
+            else if (v === 22) neg = fraco = false; else if (v === 24) sub = false; else if (v === 27) inv = false;
+            else if (v >= 30 && v <= 37) fg = ANSI_16[v - 30]; else if (v >= 90 && v <= 97) fg = ANSI_16[v - 82];
+            else if (v >= 40 && v <= 47) bg = ANSI_16[v - 40]; else if (v >= 100 && v <= 107) bg = ANSI_16[v - 92];
+            else if (v === 39) fg = null; else if (v === 49) bg = null;
+            else if (v === 38 || v === 48) {
+                let cor = null;
+                if (c[i + 1] === 5) { cor = ansi256((c[i + 2] || 0) & 255); i += 2; }
+                else if (c[i + 1] === 2) { cor = `rgb(${c[i + 2] & 255},${c[i + 3] & 255},${c[i + 4] & 255})`; i += 4; }
+                if (v === 38) fg = cor; else bg = cor;
+            }
+        }
     }
-    TERM.texto = t.length > TERM_MAX ? t.slice(t.indexOf('\n', t.length - TERM_MAX) + 1) : t;
-    if (!TERM.pendente) TERM.pendente = requestAnimationFrame(() => {
-        if (!TERM) return;
-        TERM.pendente = null;
-        const pre = $('#tm-saida'); if (!pre) return;
+    return out;
+}
+const semCor = s => s.replace(/\x1b\[[0-9;]*m/g, '');
+
+function termEscrever(t, d) {
+    if (!t) return;
+    let x = t.texto;
+    for (const ch of limparAnsi(d).replace(/\r\n/g, '\n')) {
+        if (ch === '\r') x = x.slice(0, x.lastIndexOf('\n') + 1);   // volta ao inicio da linha
+        else if (ch === '\b') { if (x && !x.endsWith('\n')) x = x.slice(0, -1); }
+        else if (ch === '\n' || ch === '\t' || ch === '\x1b' || ch >= ' ') x += ch;
+    }
+    t.texto = x.length > TERM_MAX ? x.slice(x.indexOf('\n', x.length - TERM_MAX) + 1) : x;
+    if (t.id !== TERMS.ativo && !TERMS.lado && d.trim()) { t.novo = true; termDesenharAbas(); }
+    if (!t.pendente) t.pendente = requestAnimationFrame(() => {
+        t.pendente = null;
+        const pre = t.el.pre;
         const fim = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
-        pre.textContent = TERM.texto;
+        pre.innerHTML = ansiHtml(t.texto);
         if (fim) pre.scrollTop = pre.scrollHeight;
     });
 }
-function termAviso(msg, erro) {
-    const a = $('#tm-aviso'); if (a) { a.textContent = msg; a.className = erro ? 'erro-txt' : 'mu'; }
-    const i = $('#tm-in'); if (i) i.disabled = true;
+function termAviso(t, msg, erro, reabrir) {
+    t.el.aviso.innerHTML = esc(msg) + (reabrir ? ` <a onclick="termReabrir(${t.id})">Reabrir</a>` : '');
+    t.el.aviso.className = 'tm-aviso ' + (erro ? 'erro-txt' : 'mu');
 }
-// limpa a tela mas deixa a ultima linha (o prompt com a pasta atual)
-function termLimpar() { if (!TERM) return; TERM.texto = TERM.texto.slice(TERM.texto.lastIndexOf('\n') + 1); termEscrever(''); }
-function termEnviar(d) { if (TERM && TERM.sock.readyState === 1) TERM.sock.send(JSON.stringify({ t: 'entrada', d })); }
-function termTamanho() {
-    const pre = $('#tm-saida'); if (!pre || !TERM || TERM.sock.readyState !== 1) return;
-    TERM.sock.send(JSON.stringify({ t: 'tamanho', l: Math.floor((pre.clientWidth - 24) / 7.3), a: Math.floor((pre.clientHeight - 24) / 18) }));
+// estado: conectando | senha | pronto | fechado (bolinha na aba)
+function termEstado(t, e) { t.estado = e; termDesenharAbas(); }
+function termLimpar(t = termAtual()) { if (!t) return; t.texto = t.texto.slice(t.texto.lastIndexOf('\n') + 1); termEscrever(t, ''); }
+function termEnviar(d, t = termAtual()) { if (t && t.sock && t.sock.readyState === 1) t.sock.send(JSON.stringify({ t: 'entrada', d })); }
+function termTamanho(t) {
+    if (!t || t.tipo !== 'container' || !t.sock || t.sock.readyState !== 1) return;
+    const pre = t.el.pre; if (!pre.clientWidth) return;
+    t.sock.send(JSON.stringify({ t: 'tamanho', l: Math.floor((pre.clientWidth - 24) / (TERMS.fonte * 0.6)), a: Math.floor((pre.clientHeight - 24) / (TERMS.fonte * 1.5)) }));
 }
-function modalTerminal(id, nome) {
-    abrirModalTerminal('Terminal: ' + nome, `/api/containers/${encodeURIComponent(id)}/terminal`, false);
-}
-function abrirModalTerminal(titulo, caminho, sistema) {
-    fecharTerminal();   // antes de criar o modal: o conectarTerminal so fecha a conexao velha, nao o modal
-    const bg = document.createElement('div');
-    bg.id = 'term-modal';
-    bg.className = 'modal-bg';
-    bg.innerHTML = `
-        <div class="modal modal-lg" role="dialog" aria-modal="true">
-            <div class="modal-h">
-                <h3>${esc(titulo)}${sistema ? ' <span class="tag" title="Comandos rodam no Windows com a conta do NervOS">Windows</span>' : ''}</h3>
-                <div style="display:flex;gap:6px;">
-                    <button class="btn" style="margin:0;" onclick="termEnviar('\\x03')" title="Interrompe o comando que está rodando">Ctrl+C</button>
-                    <button class="btn" style="margin:0;" onclick="termLimpar()">Limpar</button>
-                    <button class="btn" style="margin:0;" onclick="fecharTerminal()" title="Fechar">✕</button>
-                </div>
+const termTitulo = t => t.nomeProprio || (t.tipo === 'container' ? t.nome : TERM_TIPOS[t.tipo] + (t.pasta ? ' · ' + (t.pasta.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || t.pasta) : ''));
+
+// monta a estrutura da aba uma vez; ela fica guardada em TERMS.raiz e e reaproveitada ao voltar para a aba
+function termRaiz() {
+    if (TERMS.raiz) return TERMS.raiz;
+    const r = document.createElement('div');
+    r.className = 'card'; r.id = 'term-aba';
+    const win = pode('sistema.terminal'), cont = pode('containers.terminal') && pode('containers.ver');
+    r.innerHTML = `
+        <div class="term-topo">
+            <div class="term-abas" id="term-abas" role="tablist"></div>
+            <div class="term-novo">
+                ${win ? `<button class="btn" onclick="abrirTerminal({ tipo: 'powershell' })" title="Novo terminal PowerShell">+ PowerShell</button>
+                <button class="btn" onclick="abrirTerminal({ tipo: 'cmd' })" title="Novo Prompt de Comando">+ CMD</button>` : ''}
+                ${cont ? `<button class="btn" onclick="termEscolherContainer(this)" title="Abrir o terminal de um container ligado">+ Container</button>` : ''}
             </div>
-            <div class="modal-b"><pre class="log terminal" id="tm-saida"></pre></div>
-            <div class="modal-f">
-                <div class="term-linha"><span class="term-prompt">›</span><input id="tm-in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite um comando e Enter (↑ ↓ = histórico${sistema ? ', Tab = completar' : ''})"></div>
-                <div id="tm-aviso" class="mu">Conectando…</div>
-            </div>
-        </div>`;
-    document.body.appendChild(bg);
-    conectarTerminal(caminho, sistema);
+        </div>
+        <div class="term-ferr">
+            <button class="btn" onclick="termEnviar('\\x03')" title="Interrompe o comando que está rodando (Ctrl+C)">Ctrl+C</button>
+            <button class="btn" onclick="termLimpar()" title="Limpa a tela (Ctrl+L ou cls)">Limpar</button>
+            <button class="btn" onclick="termCopiar()" title="Copia todo o texto do terminal">Copiar</button>
+            <button class="btn" onclick="termSalvar()" title="Baixa o texto do terminal num arquivo .txt">Salvar .txt</button>
+            <button class="btn" onclick="termDuplicar()" title="Abre outro terminal igual, na mesma pasta">Duplicar</button>
+            <span class="term-sep"></span>
+            <button class="btn" onclick="termFonte(-1)" title="Diminuir a letra">A−</button>
+            <button class="btn" onclick="termFonte(1)" title="Aumentar a letra">A+</button>
+            <button class="btn" id="term-lado" onclick="termLado()" title="Mostra todos os terminais abertos ao mesmo tempo">Lado a lado</button>
+        </div>
+        ${win ? '<div class="mu term-dica">O PowerShell e o Prompt de Comando rodam no Windows com a conta que abriu o NervOS, sem passar pelas proteções do painel, e pedem a sua senha a cada terminal aberto.</div>' : ''}
+        <div class="term-paineis" id="term-paineis"></div>
+        <div class="term-vazio mu" id="term-vazio">Nenhum terminal aberto. Use os botões acima para abrir um.</div>`;
+    TERMS.raiz = r;
+    termAplicarVisual();
+    return r;
 }
-// conecta o WebSocket do terminal nos elementos #tm-saida/#tm-in/#tm-aviso ja presentes no DOM
-// (tanto no modal quanto na aba Terminal usam os mesmos ids, um por vez)
-function conectarTerminal(caminho, sistema) {
-    // fecha so a conexao anterior: o modal/aba onde este terminal aparece ja esta na tela
-    if (TERM) { try { TERM.sock.close(); } catch { } TERM = null; }
+function termAplicarVisual() {
+    const r = TERMS.raiz; if (!r) return;
+    r.style.setProperty('--term-fonte', TERMS.fonte + 'px');
+    r.querySelector('#term-paineis').classList.toggle('lado', TERMS.lado);
+    r.querySelector('#term-lado').classList.toggle('on', TERMS.lado);
+}
+function termDesenharAbas() {
+    const r = TERMS.raiz; if (!r) return;
+    r.querySelector('#term-abas').innerHTML = TERMS.lista.map((t, i) => `
+        <div class="term-aba ${t.id === TERMS.ativo ? 'on' : ''} ${t.novo ? 'novo' : ''}" role="tab" onclick="termAtivar(${t.id})" ondblclick="termRenomear(${t.id})" title="${esc(termTitulo(t))}${i < 9 ? ` (Alt+${i + 1})` : ''} · clique duplo para renomear">
+            <span class="term-bola ${t.estado}"></span><span class="term-aba-nome">${esc(termTitulo(t))}</span>
+            <button class="term-x" onclick="event.stopPropagation();fecharTerminal(${t.id})" title="Fechar este terminal" aria-label="Fechar">✕</button>
+        </div>`).join('');
+    r.querySelector('#term-vazio').style.display = TERMS.lista.length ? 'none' : '';
+    TERMS.lista.forEach(t => { t.el.titulo.textContent = termTitulo(t); t.el.painel.classList.toggle('on', t.id === TERMS.ativo); });
+    // contador no menu: lembra que ha terminais abertos mesmo em outra aba do painel
+    const b = document.querySelector('nav button[data-k="terminal"]');
+    if (b) b.textContent = 'Terminal' + (TERMS.lista.length ? ` (${TERMS.lista.length})` : '');
+}
+function termAtivar(id, focar = true) {
+    const t = termDe(id); if (!t) return;
+    TERMS.ativo = id; t.novo = false;
+    termDesenharAbas();
+    t.el.pre.scrollTop = t.el.pre.scrollHeight;
+    if (focar) { const i = t.senha ? t.el.senha : t.el.in; if (!i.disabled) i.focus(); }
+    termTamanho(t);
+}
+function termRenomear(id) {
+    const t = termDe(id); if (!t) return;
+    const n = prompt('Nome deste terminal (vazio = automático):', t.nomeProprio || '');
+    if (n === null) return;
+    t.nomeProprio = n.trim().slice(0, 40);
+    termDesenharAbas();
+}
+function termFonte(d) {
+    TERMS.fonte = Math.min(22, Math.max(9, TERMS.fonte + d));
+    try { localStorage.termFonte = TERMS.fonte; } catch { }
+    termAplicarVisual(); TERMS.lista.forEach(termTamanho);
+}
+function termLado() {
+    TERMS.lado = !TERMS.lado;
+    try { localStorage.termLado = TERMS.lado ? '1' : '0'; } catch { }
+    termAplicarVisual(); setTimeout(() => TERMS.lista.forEach(termTamanho), 50);
+}
+async function termCopiar() {
+    const t = termAtual(); if (!t) return;
+    try { await navigator.clipboard.writeText(semCor(t.texto)); termAviso(t, 'Texto copiado.', false); }
+    catch { termAviso(t, 'O navegador não deixou copiar (precisa de HTTPS ou localhost). Selecione o texto e use Ctrl+C.', true); }
+}
+function termSalvar() {
+    const t = termAtual(); if (!t) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([semCor(t.texto)], { type: 'text/plain;charset=utf-8' }));
+    a.download = `terminal-${termTitulo(t).replace(/[^\w.-]+/g, '_')}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`;
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function termDuplicar() {
+    const t = termAtual(); if (!t) return;
+    abrirTerminal({ tipo: t.tipo, id: t.cid, nome: t.nome, pasta: t.pasta });
+}
+// lista os containers ligados para escolher qual terminal abrir
+async function termEscolherContainer(b) {
+    const velho = document.getElementById('term-menu'); if (velho) { velho.remove(); return; }
+    let l;
+    try { l = (await api('/api/containers')).filter(c => c.estado === 'running'); }
+    catch (e) { if (e) alert(e.message); return; }
+    const m = document.createElement('div');
+    m.id = 'term-menu'; m.className = 'term-menu';
+    m.innerHTML = l.length ? l.map(c => `<button onclick="document.getElementById('term-menu').remove();abrirTerminal({ tipo: 'container', id: ${q(c.id)}, nome: ${q(c.nome)} })">${esc(c.nome)} <span class="mu">${esc(c.imagem)}</span></button>`).join('')
+        : '<div class="mu" style="padding:8px 10px;">Nenhum container ligado.</div>';
+    b.parentNode.appendChild(m);
+    setTimeout(() => document.addEventListener('click', function fora(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('click', fora); } }), 0);
+}
+// botao "Terminal" da aba Containers: abre uma aba nova no Terminal
+function modalTerminal(id, nome) { abrirTerminal({ tipo: 'container', id, nome }); }
+
+// cria um terminal novo (aba + painel) e conecta
+function abrirTerminal(o) {
+    termRaiz();
+    const t = { id: ++TERMS.seq, tipo: o.tipo, cid: o.id, nome: o.nome, pasta: o.pasta || '', texto: '', pos: 0, estado: 'conectando', sock: null, pendente: null };
+    t.sistema = t.tipo !== 'container';
+    t.hist = TERMS.hist[t.tipo] = TERMS.hist[t.tipo] || [];   // historico compartilhado entre terminais do mesmo tipo (so na memoria)
+    const p = document.createElement('div');
+    p.className = 'term-painel';
+    p.innerHTML = `
+        <div class="term-painel-topo"><span class="term-painel-titulo"></span><button class="term-x" title="Fechar este terminal" aria-label="Fechar">✕</button></div>
+        <pre class="log terminal"></pre>
+        <div class="term-linha"><span class="term-prompt">›</span>
+            <textarea class="tm-in" rows="1" autocomplete="off" autocapitalize="off" spellcheck="false" disabled
+                placeholder="Comando e Enter (Shift+Enter = nova linha, ↑ ↓ = histórico, Tab = completar)"></textarea>
+            <input class="tm-senha" type="password" autocomplete="new-password" placeholder="Sua senha do NervOS e Enter" style="display:none;">
+        </div>
+        <div class="tm-aviso mu">Conectando…</div>`;
+    t.el = { painel: p, pre: p.querySelector('pre'), in: p.querySelector('.tm-in'), senha: p.querySelector('.tm-senha'), aviso: p.querySelector('.tm-aviso'), titulo: p.querySelector('.term-painel-titulo') };
+    p.querySelector('.term-x').onclick = () => fecharTerminal(t.id);
+    p.addEventListener('mousedown', () => { if (TERMS.ativo !== t.id) termAtivar(t.id, false); });
+    // clicar no texto (sem selecionar nada) foca o campo de comando
+    t.el.pre.addEventListener('mouseup', () => { if (!String(getSelection())) (t.senha ? t.el.senha : t.el.in).focus(); });
+    t.el.in.addEventListener('keydown', e => termTecla(t, e));
+    t.el.in.addEventListener('input', () => termAjustarAltura(t));
+    t.el.senha.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || !t.sock || t.sock.readyState !== 1) return;
+        e.preventDefault();   // a senha nao vai para o historico nem para a tela
+        t.sock.send(JSON.stringify({ t: 'senha', d: t.el.senha.value })); t.el.senha.value = ''; t.el.senha.disabled = true;
+    });
+    TERMS.raiz.querySelector('#term-paineis').appendChild(p);
+    TERMS.lista.push(t);
+    termConectar(t);
+    if (aba !== 'terminal') ir('terminal');
+    termAtivar(t.id);
+    return t;
+}
+function termAjustarAltura(t) { const i = t.el.in; i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight, 160) + 'px'; }
+function termModoSenha(t, liga, msg, erro) {
+    t.senha = liga;
+    t.el.senha.style.display = liga ? '' : 'none';
+    t.el.in.style.display = liga ? 'none' : '';
+    const i = liga ? t.el.senha : t.el.in;
+    i.disabled = false; if (t.id === TERMS.ativo) i.focus();
+    termAviso(t, msg || '', erro);
+    termEstado(t, liga ? 'senha' : 'pronto');
+}
+function termConectar(t) {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const sock = new WebSocket(`${proto}://${location.host}${caminho}${caminho.includes('?') ? '&' : '?'}token=${encodeURIComponent(T)}`);
-    TERM = { sock, texto: '', hist: [], pos: 0, pendente: null, sistema, senha: false, ciclo: null, pedido: null };
-    const meu = TERM;
-    const modoSenha = (liga, msg, erro) => {
-        meu.senha = liga;
-        const i = $('#tm-in'); if (!i) return;
-        i.type = liga ? 'password' : 'text';
-        i.autocomplete = liga ? 'new-password' : 'off';   // sem o navegador preencher uma senha salva por conta propria
-        i.placeholder = liga ? 'Sua senha do NervOS e Enter' : 'Digite um comando e Enter (↑ ↓ = histórico, Tab = completar)';
-        i.value = ''; i.disabled = false; i.focus();
-        const a = $('#tm-aviso'); if (a) { a.textContent = msg || ''; a.className = erro ? 'erro-txt' : 'mu'; }
+    const caminho = t.tipo === 'container' ? `/api/containers/${encodeURIComponent(t.cid)}/terminal?`
+        : `/api/sistema/terminal?shell=${encodeURIComponent(t.tipo)}${t.pasta ? '&pasta=' + encodeURIComponent(t.pasta) : ''}&`;
+    const sock = t.sock = new WebSocket(`${proto}://${location.host}${caminho}token=${encodeURIComponent(T)}`);
+    t.terminou = false; t.mediu = false; t.ciclo = null;
+    termEstado(t, 'conectando');
+    sock.onopen = () => {
+        if (t.sistema) return;   // o do Windows ainda pede a senha
+        termAviso(t, '', false); termEstado(t, 'pronto');
+        t.el.in.disabled = false; if (t.id === TERMS.ativo) t.el.in.focus();
+        termTamanho(t);
     };
-    sock.onopen = () => { if (sistema) return; termAviso('', false); const i = $('#tm-in'); if (i) { i.disabled = false; i.focus(); } termTamanho(); };
     sock.onmessage = e => {
-        if (TERM !== meu) return;
+        if (t.sock !== sock) return;
         let m; try { m = JSON.parse(e.data); } catch { return; }
-        if (m.t === 'saida') { if (!meu.mediu && !sistema) { meu.mediu = true; termTamanho(); } termEscrever(m.d); }
-        else if (m.t === 'senha') modoSenha(true, m.d);
-        else if (m.t === 'senha-errada') modoSenha(true, m.d, true);
-        else if (m.t === 'pronto') modoSenha(false, 'Cuidado: os comandos rodam direto no Windows, na pasta mostrada no prompt. Programas que pedem confirmação ou abrem janela não funcionam aqui.');
-        else if (m.t === 'completar') aplicarCompletar(meu, m.d);
-        else if (m.t === 'erro' || m.t === 'fim') { meu.terminou = true; termAviso(m.d, m.t === 'erro'); }
+        if (m.t === 'saida') { if (!t.mediu && !t.sistema) { t.mediu = true; termTamanho(t); } termEscrever(t, m.d); }
+        else if (m.t === 'senha') termModoSenha(t, true, m.d);
+        else if (m.t === 'senha-errada') termModoSenha(t, true, m.d, true);
+        else if (m.t === 'pronto') termModoSenha(t, false, 'Cuidado: os comandos rodam direto no Windows. Programas que abrem janela ou tela cheia não funcionam aqui.');
+        else if (m.t === 'pasta') { t.pasta = m.d; termDesenharAbas(); }
+        else if (m.t === 'completar') termCompletar(t, m.d);
+        else if (m.t === 'erro' || m.t === 'fim') { t.terminou = true; termFim(t, m.d, m.t === 'erro'); }
     };
-    sock.onclose = () => { if (TERM === meu && !meu.terminou) termAviso('Conexão encerrada.', false); };
-    const i = $('#tm-in');
-    i.disabled = true;
-    // a aba Terminal reaproveita o mesmo campo ao trocar de shell: troca o ouvinte em vez de somar outro
-    // (o da conexao velha apagava a senha antes do novo enviar, e o servidor recebia senha vazia)
-    if (i.ouvinte) i.removeEventListener('keydown', i.ouvinte);
-    i.ouvinte = e => {
-        if (TERM !== meu || e.isComposing) return;
-        if (e.key !== 'Tab' && e.key !== 'Shift') meu.ciclo = null;   // digitou outra coisa: o proximo Tab pergunta de novo
-        if (e.key === 'Enter' && meu.senha) {   // a senha nao vai para o historico nem para a tela
-            e.preventDefault();
-            sock.send(JSON.stringify({ t: 'senha', d: i.value })); i.value = ''; i.disabled = true;
-        } else if (meu.senha) {
-            return;
-        } else if (e.key === 'Enter') {
-            const v = i.value;
-            // cls/clear: nao ha console de verdade do outro lado (sem TTY), entao limpa so a tela aqui
-            if (sistema && /^(cls|clear)$/i.test(v.trim())) { termLimpar(); i.value = ''; return; }
-            if (v.trim() && meu.hist[meu.hist.length - 1] !== v) meu.hist.push(v);
-            meu.pos = meu.hist.length;
-            termEnviar(v + '\r'); i.value = '';
-        } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault();
-            meu.pos = Math.max(0, Math.min(meu.hist.length, meu.pos + (e.key === 'ArrowUp' ? -1 : 1)));
-            i.value = meu.hist[meu.pos] || '';
-        } else if (e.ctrlKey && !e.altKey && ['c', 'd', 'l'].includes(e.key.toLowerCase()) && !(e.key.toLowerCase() === 'c' && i.selectionStart !== i.selectionEnd)) {
-            e.preventDefault();
-            if (e.key.toLowerCase() === 'l') termLimpar(); else termEnviar(e.key.toLowerCase() === 'c' ? '\x03' : '\x04');
-        } else if (e.key === 'Tab') {
-            e.preventDefault();
-            if (!sistema) { termEnviar(i.value + '\t'); i.value = ''; }
-            else if (meu.ciclo && i.value === meu.ciclo.valor) {   // Tab de novo: proxima opcao (Shift+Tab volta), como no PowerShell
-                const c = meu.ciclo, n = c.lista.length;
-                c.pos = (c.pos + (e.shiftKey ? n - 1 : 1)) % n;
-                i.value = c.valor = c.antes + c.lista[c.pos];
-            } else if (sock.readyState === 1) { meu.pedido = i.value; sock.send(JSON.stringify({ t: 'completar', d: i.value })); }
-        }
-    };
-    i.addEventListener('keydown', i.ouvinte);
+    sock.onclose = () => { if (t.sock === sock && !t.terminou) termFim(t, 'Conexão encerrada.', false); };
+}
+function termFim(t, msg, erro) {
+    t.el.in.disabled = true; t.el.senha.disabled = true;
+    termAviso(t, msg, erro, true);
+    termEstado(t, 'fechado');
+}
+function termReabrir(id) {
+    const t = termDe(id); if (!t) return;
+    try { t.sock.close(); } catch { }
+    termEscrever(t, '\n\x1b[2m──── reaberto ────\x1b[0m\n');
+    termModoSenha(t, false); t.el.in.disabled = true;
+    termAviso(t, 'Conectando…', false);
+    termConectar(t);
+}
+function fecharTerminal(id) {
+    if (id == null) return;
+    const i = TERMS.lista.findIndex(t => t.id === id); if (i < 0) return;
+    const t = TERMS.lista[i];
+    t.terminou = true;
+    try { t.sock.close(); } catch { }
+    t.el.painel.remove();
+    TERMS.lista.splice(i, 1);
+    if (TERMS.ativo === id) { const p = TERMS.lista[Math.min(i, TERMS.lista.length - 1)]; TERMS.ativo = p ? p.id : null; }
+    termDesenharAbas();
+    if (TERMS.ativo) termAtivar(TERMS.ativo);
+}
+
+function termTecla(t, e) {
+    if (e.isComposing) return;
+    const i = t.el.in;
+    if (e.key !== 'Tab' && e.key !== 'Shift') t.ciclo = null;   // digitou outra coisa: o proximo Tab pergunta de novo
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        const v = i.value;
+        // cls/clear: no Windows nao ha console de verdade do outro lado (sem TTY), entao limpa so a tela aqui
+        if (t.sistema && /^(cls|clear|clear-host)$/i.test(v.trim())) { termLimpar(t); i.value = ''; termAjustarAltura(t); return; }
+        if (v.trim() && t.hist[t.hist.length - 1] !== v) { t.hist.push(v); if (t.hist.length > 300) t.hist.shift(); }
+        t.pos = t.hist.length;
+        termEnviar(v + '\r', t); i.value = ''; termAjustarAltura(t);
+    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !i.value.includes('\n')) {
+        e.preventDefault();
+        t.pos = Math.max(0, Math.min(t.hist.length, t.pos + (e.key === 'ArrowUp' ? -1 : 1)));
+        i.value = t.hist[t.pos] || ''; termAjustarAltura(t);
+    } else if (e.ctrlKey && !e.altKey && !e.shiftKey && ['c', 'd', 'l'].includes(e.key.toLowerCase()) && !(e.key.toLowerCase() === 'c' && i.selectionStart !== i.selectionEnd)) {
+        e.preventDefault();
+        if (e.key.toLowerCase() === 'l') termLimpar(t); else termEnviar(e.key.toLowerCase() === 'c' ? '\x03' : '\x04', t);
+    } else if (e.key === 'Tab') {
+        e.preventDefault();
+        if (!t.sistema) { termEnviar(i.value + '\t', t); i.value = ''; }
+        else if (t.ciclo && i.value === t.ciclo.valor) {   // Tab de novo: proxima opcao (Shift+Tab volta), como no PowerShell
+            const c = t.ciclo, n = c.lista.length;
+            c.pos = (c.pos + (e.shiftKey ? n - 1 : 1)) % n;
+            i.value = c.valor = c.antes + c.lista[c.pos];
+        } else if (t.sock.readyState === 1) { t.pedido = i.value; t.sock.send(JSON.stringify({ t: 'completar', d: i.value })); }
+    }
 }
 // resultado do autocompletar do terminal do Windows: preenche a 1a opção; com várias, mostra a lista e o Tab seguinte passa para a próxima
-function aplicarCompletar(meu, r) {
-    if (TERM !== meu) return;
-    const i = $('#tm-in'); if (!i || i.value !== meu.pedido) return;   // digitou outra coisa enquanto a resposta vinha
+function termCompletar(t, r) {
+    const i = t.el.in; if (i.value !== t.pedido) return;   // digitou outra coisa enquanto a resposta vinha
     const lista = (r && r.sugestoes) || [];
     if (!lista.length) return;
     i.value = r.antes + lista[0];
     i.setSelectionRange(i.value.length, i.value.length);
-    meu.ciclo = lista.length > 1 ? { antes: r.antes, lista, pos: 0, valor: i.value } : null;
-    if (lista.length > 1) termEscrever('\n' + lista.join('   ') + '\n');
+    t.ciclo = lista.length > 1 ? { antes: r.antes, lista, pos: 0, valor: i.value } : null;
+    if (lista.length > 1) termEscrever(t, '\n\x1b[2m' + lista.join('   ') + '\x1b[0m\n');
 }
-window.addEventListener('resize', () => { clearTimeout(window.TERM_RESIZE); window.TERM_RESIZE = setTimeout(termTamanho, 200); });
+window.addEventListener('resize', () => { clearTimeout(window.TERM_RESIZE); window.TERM_RESIZE = setTimeout(() => TERMS.lista.forEach(termTamanho), 200); });
+// Alt+1..9 troca de terminal (so com a aba Terminal na tela)
+document.addEventListener('keydown', e => {
+    if (aba !== 'terminal' || !e.altKey || e.ctrlKey || !/^[1-9]$/.test(e.key)) return;
+    const t = TERMS.lista[Number(e.key) - 1]; if (t) { e.preventDefault(); termAtivar(t.id); }
+});
 
-// ---- aba Terminal (menu): terminal do Windows embutido, sem precisar abrir o modal pela tela Sistema ----
 async function abaTerminal() {
-    if ($('#term-aba')) return;   // ja montado: so remonta de verdade quando a aba troca
-    $('#m').innerHTML = `
-        <div class="card" id="term-aba">
-            <div class="secao-topo">
-                <h3>Terminal</h3>
-                <div id="term-shells" style="display:flex;gap:6px;flex-wrap:wrap;">
-                    <button class="btn on" data-shell="powershell" onclick="abrirTerminalAba('powershell')">PowerShell</button>
-                    <button class="btn" data-shell="cmd" onclick="abrirTerminalAba('cmd')">Prompt de Comando</button>
-                    <button class="btn" style="margin-left:auto;" onclick="termEnviar('\\x03')" title="Interrompe o comando que está rodando">Ctrl+C</button>
-                    <button class="btn" onclick="termLimpar()">Limpar</button>
-                </div>
-            </div>
-            <div class="mu" style="margin:4px 0 10px;">Comandos rodam no Windows com a conta que abriu o NervOS, sem passar pelas proteções do painel. Pede a sua senha de novo ao abrir.</div>
-            <pre class="log terminal" id="tm-saida" style="min-height:52vh;"></pre>
-            <div class="term-linha"><span class="term-prompt">›</span><input id="tm-in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite um comando e Enter (↑ ↓ = histórico, Tab = completar)" disabled></div>
-            <div id="tm-aviso" class="mu">Conectando…</div>
-        </div>`;
-    abrirTerminalAba('powershell');
-}
-function abrirTerminalAba(shellId) {
-    document.querySelectorAll('#term-shells button[data-shell]').forEach(b => b.classList.toggle('on', b.dataset.shell === shellId));
-    conectarTerminal('/api/sistema/terminal?shell=' + encodeURIComponent(shellId), true);
+    const r = termRaiz();
+    if (r.parentNode !== $('#m')) {
+        $('#m').innerHTML = '';
+        $('#m').appendChild(r);
+        TERMS.lista.forEach(t => { t.el.pre.scrollTop = t.el.pre.scrollHeight; });
+    }
+    termDesenharAbas();
+    // primeira vez: ja abre um terminal do tipo que a pessoa pode usar
+    if (!TERMS.lista.length && !TERMS.abriuSozinho) {
+        TERMS.abriuSozinho = true;
+        if (pode('sistema.terminal')) abrirTerminal({ tipo: 'powershell' });
+    } else if (TERMS.ativo) termAtivar(TERMS.ativo);
 }
 
 async function logs(id) {
@@ -1202,7 +1383,7 @@ function fecharSelectorApps() {
     if (m) m.remove();
 }
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.getElementById('confirm-modal')) return fecharConfirmar(); fecharBibliotecas(); fecharSelectorApps(); fecharModalLogs(); fecharLixeira(); fecharRecursos(); fecharTerminal(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.getElementById('confirm-modal')) return fecharConfirmar(); fecharBibliotecas(); fecharSelectorApps(); fecharModalLogs(); fecharLixeira(); fecharRecursos(); } });
 
 async function navegarApps(p) {
     try {
