@@ -163,6 +163,14 @@ const editar = (id, body, user) => {
   return store.atualizar(l => { const t = l.find(x => x.id === id); if (!t) throw erro(404, 'Tarefa não encontrada'); return Object.assign(t, dados); });
 };
 const remover = id => store.atualizar(l => { const i = l.findIndex(x => x.id === id); if (i < 0) throw erro(404, 'Tarefa não encontrada'); return l.splice(i, 1)[0]; });
+// app desinstalado: tarefas que controlam ou fazem backup dos containers/volumes dele so dariam erro
+const esquecerApp = (containers, volumes) => store.atualizar(l => {
+  const doApp = t => (t.alvo.tipo === 'container' && containers.includes(t.alvo.nome))
+    || (t.alvo.tipo === 'backup' && !!t.backup && ((t.backup.fonte === 'container' && containers.includes(t.backup.origem)) || (t.backup.fonte === 'volume' && volumes.includes(t.backup.origem))));
+  const removidas = l.filter(doApp);
+  for (const t of removidas) l.splice(l.indexOf(t), 1);
+  return removidas.map(t => t.nome);
+});
 const buscar = id => { const t = ler().find(x => x.id === id); if (!t) throw erro(404, 'Tarefa não encontrada'); return t; };
 
-module.exports = { listar, criar, editar, remover, buscar, executar, iniciarRelogio, descrever, tique, visivel, rodando: id => emExecucao.has(id) };
+module.exports = { listar, criar, editar, remover, esquecerApp, buscar, executar, iniciarRelogio, descrever, tique, visivel, rodando: id => emExecucao.has(id) };

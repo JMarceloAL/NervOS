@@ -1,0 +1,45 @@
+{
+  "nome": "Rede e acesso externo",
+  "version": "3",
+  "templates": [
+    {
+      "type": 1,
+      "name": "nginx-proxy-manager",
+      "title": "Nginx Proxy Manager",
+      "description": "Proxy reverso com HTTPS automático (Let's Encrypt): publica um app do servidor, como o Jellyfin, num endereço https:// (ex.: seu domínio do No-IP) para acessar de fora de casa com segurança.",
+      "note": "Abra o painel em http://IP-DO-SERVIDOR:81 e crie (ou troque) o usuário e a senha no primeiro acesso; se pedir login, use admin@example.com / changeme e troque na hora. No roteador, encaminhe só as portas 80 e 443 TCP para o servidor; nunca a 81. Em Hosts > Proxy Hosts > Add: Domain com seu endereço (ex.: meunome.ddns.net), Scheme http, Forward Hostname host.docker.internal e a porta do app (Jellyfin: 8096); marque Block Common Exploits e Websockets Support; na aba SSL, Request a new certificate, Force SSL, HTTP/2 e HSTS. As portas 80 e 443 precisam estar livres no Windows (IIS e outros servidores web usam a 80). Não publique o NervOS por aqui: para o painel, use VPN (ex.: Tailscale).",
+      "categories": ["Rede", "Segurança"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/nginx-proxy-manager.png",
+      "image": "jc21/nginx-proxy-manager:latest",
+      "web": "81",
+      "ports": ["80:80/tcp", "443:443/tcp", "81:81/tcp"],
+      "volumes": [{ "container": "/data" }, { "container": "/etc/letsencrypt" }],
+      "env": [
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
+      ],
+      "restart_policy": "unless-stopped"
+    },
+    {
+      "type": 1,
+      "name": "duckdns",
+      "title": "DuckDNS (atualizador de IP)",
+      "description": "Mantém um endereço grátis meunome.duckdns.org apontando para o IP público da sua casa, mesmo quando a operadora troca o IP. Com ele o Nginx Proxy Manager emite certificado HTTPS pelo DNS, sem precisar das portas 80/443 (útil quando a operadora bloqueia essas portas).",
+      "note": "Crie a conta em duckdns.org, registre um subdomínio e copie o token. Em Subdomínios, use só o nome (ex.: meunome, sem .duckdns.org). Não tem página web nem porta: confira nos Logs do container se aparece \"Your IP was updated\". No Nginx Proxy Manager, em SSL Certificates > Add > Let's Encrypt, marque Use a DNS Challenge, escolha DuckDNS e cole dns_duckdns_token=SEU_TOKEN; depois encaminhe no roteador uma porta alta (ex.: 8920) para a 443 do proxy e acesse https://meunome.duckdns.org:8920. O token dá controle do seu subdomínio: não compartilhe.",
+      "categories": ["Rede"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/duckdns.png",
+      "image": "lscr.io/linuxserver/duckdns:latest",
+      "volumes": [{ "container": "/config" }],
+      "env": [
+        { "name": "SUBDOMAINS", "label": "Subdomínios (separados por vírgula)" },
+        { "name": "TOKEN", "label": "Token do DuckDNS" },
+        { "name": "UPDATE_IP", "label": "IP a atualizar", "default": "ipv4", "preset": true },
+        { "name": "PUID", "label": "PUID", "default": "1000", "preset": true },
+        { "name": "PGID", "label": "PGID", "default": "1000", "preset": true },
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
+      ],
+      "restart_policy": "unless-stopped"
+    }
+  ]
+}

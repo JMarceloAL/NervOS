@@ -22,6 +22,8 @@ const garantirAdmin = d => {
 // so o Administrador cria, edita ou da o perfil Administrador: senao quem gerencia usuarios viraria admin
 // (e ganharia a pasta do NervOS, que e protegida)
 const soAdmin = (req, msg) => { if (!req.user.perfil || req.user.perfil.id !== ADMIN) throw erro(403, msg); };
+// permissoes extras liberadas direto no usuario (hoje so o terminal do Windows); so o Administrador concede
+const permissoesExtraValidas = (body) => [...new Set((Array.isArray(body.permissoesExtra) ? body.permissoesExtra : []).filter(p => IDS.has(p)))];
 const validarPerfilDados = (body) => {
   const nome = String(body.nome || '').trim();
   if (nome.length < 2 || nome.length > 40) throw erro(400, 'Nome do perfil: de 2 a 40 caracteres');
@@ -161,11 +163,14 @@ router.post('/usuarios', rota((req, res) => {
   if (!USUARIO.test(usuario)) throw erro(400, 'Usuário: 2 a 32 caracteres (letras minúsculas, números, ponto, hífen ou _)');
   auth.validarSenha(req.body.senha);
   if (req.body.perfil === ADMIN) soAdmin(req, 'Só um Administrador pode criar outro administrador');
+  const extra = permissoesExtraValidas(req.body);
+  if (extra.length) soAdmin(req, 'Só um Administrador pode liberar permissões extras (como o terminal do Windows) para outro usuário');
   const novo = store.atualizar(d => {
     if (d.usuarios.some(u => u.usuario === usuario)) throw erro(409, 'Esse usuário já existe');
     if (!d.perfis.some(p => p.id === req.body.perfil)) throw erro(400, 'Escolha um perfil válido');
     const u = { usuario, perfil: req.body.perfil, hash: auth.hashSenha(req.body.senha), ativo: req.body.ativo !== false, criadoEm: new Date().toISOString() };
     if (req.body.trocarSenha !== false) u.trocarSenha = true;   // a senha foi escolhida por outra pessoa: troca no 1o acesso
+    if (extra.length) u.permissoesExtra = extra;
     d.usuarios.push(u);
     return u;
   });
@@ -198,6 +203,8 @@ router.put('/usuarios/:usuario', rota((req, res) => {
   const { perfil, senha, ativo } = req.body;
   if (senha) auth.validarSenha(senha);
   const eu = req.params.usuario === req.user.usuario;
+  const extra = req.body.permissoesExtra !== undefined ? permissoesExtraValidas(req.body) : undefined;
+  if (extra !== undefined) soAdmin(req, 'Só um Administrador pode liberar permissões extras (como o terminal do Windows) para outro usuário');
   const u = store.atualizar(d => {
     const u = d.usuarios.find(x => x.usuario === req.params.usuario);
     if (!u) throw erro(404, 'Usuário não encontrado');
@@ -216,6 +223,7 @@ router.put('/usuarios/:usuario', rota((req, res) => {
       // senha redefinida por outra pessoa: pede para o dono criar a dele no proximo acesso
       if (req.body.trocarSenha && !eu) u.trocarSenha = true; else delete u.trocarSenha;
     }
+    if (extra !== undefined) { if (extra.length) u.permissoesExtra = extra; else delete u.permissoesExtra; }
     garantirAdmin(d);
     return u;
   });

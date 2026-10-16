@@ -4,7 +4,8 @@ const { spawn, execFileSync } = require('child_process');
 const config = require('./config');
 
 const INICIADO_EM = new Date().toISOString();
-const CODIGO_REINICIAR = 75;   // o iniciar.bat abre o NervOS de novo quando ele sai com este codigo
+const CODIGO_REINICIAR = 75;   // o iniciar.sh abre o NervOS de novo quando ele sai com este codigo
+const CODIGO_PARAR = 76;       // parado pelo painel: fecha sem reiniciar
 const limpezas = [], salvamentos = [];
 const aoDesligar = fn => limpezas.push(fn);
 // gravar dados (sessoes, atividades, graficos): roda ao desligar e tambem antes de reiniciar o Windows
@@ -29,16 +30,15 @@ const sair = (codigo, motivo) => {
 const reiniciar = () => {
   if (modo() === 'direto') {
     limpar();   // grava sessoes e atividades antes: o NervOS novo le esses arquivos ao abrir
-    // aberto com "node server.js" sem o iniciar.bat: abre um NervOS novo antes de sair
-    // (o novo espera a porta liberar; no Windows ele ganha uma janela propria com os logs)
     const args = [process.argv[1], ...process.argv.slice(2)];
-    const p = process.platform === 'win32'
-      ? spawn('cmd.exe', ['/c', `start "NervOS" "${process.execPath}" ${args.map(a => `"${a}"`).join(' ')}`], { cwd: config.RAIZ, detached: true, stdio: 'ignore', windowsVerbatimArguments: true })
-      : spawn(process.execPath, args, { cwd: config.RAIZ, detached: true, stdio: 'ignore' });
+    const p = spawn(process.execPath, args, { cwd: config.RAIZ, detached: true, stdio: 'ignore' });
     p.unref();
   }
-  sair(modo() === 'iniciar.bat' ? CODIGO_REINICIAR : 0, 'reiniciando');   // pm2 reabre sozinho
+  sair(modo() === 'iniciar.sh' ? CODIGO_REINICIAR : 0, 'reiniciando');   // pm2 reabre sozinho
 };
+
+// encerra de vez
+const parar = () => sair(modo() === 'iniciar.sh' ? CODIGO_PARAR : 0, 'parado pelo painel');
 
 // ---- iniciar com o Linux: um servico systemd de usuario ----
 const pastaInicializar = () => process.env.HOME && path.join(process.env.HOME, '.config', 'systemd', 'user');
@@ -120,4 +120,4 @@ const cancelarDesligamento = () => {
   }
 };
 
-module.exports = { aoDesligar, aoSalvar, sair, reiniciar, info, definirInicioComWindows, modo, portaLivre, desligarWindows, cancelarDesligamento, reinicioPendente };
+module.exports = { aoDesligar, aoSalvar, sair, reiniciar, parar, info, definirInicioComWindows, modo, portaLivre, desligarWindows, cancelarDesligamento, reinicioPendente };

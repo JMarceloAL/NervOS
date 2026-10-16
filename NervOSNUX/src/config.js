@@ -1,5 +1,4 @@
-// Configuracao lida das variaveis de ambiente (definidas no iniciar.bat)
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), path = require('path'), os = require('os');
 
 const RAIZ = path.join(__dirname, '..');
 
@@ -30,6 +29,11 @@ module.exports = {
   SENHA_INICIAL: process.env.PAINEL_SENHA || '',
   // pastas liberadas para o navegador de arquivos e o seletor de projetos (ex.: /home;/mnt)
   PASTAS: (process.env.PASTAS || '/').split(';').map(s => s.trim()).filter(Boolean).map(p => path.resolve(p)),
+  // pasta onde o terminal abre (padrao: home do usuario)
+  PASTA_TERMINAL: (() => {
+    const p = (process.env.PASTA_TERMINAL || '').trim();
+    try { return (p && fs.existsSync(p)) ? path.resolve(p) : os.homedir(); } catch { return os.homedir(); }
+  })(),
   ARQ_PROJETOS: path.join(RAIZ, 'projetos.json'),
   ARQ_USUARIOS: path.join(RAIZ, 'usuarios.json'),
   ARQ_LOJAS: path.join(RAIZ, 'lojas.json'),

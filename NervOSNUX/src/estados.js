@@ -45,8 +45,8 @@ const reconciliarQuandoDockerAbrir = () => {
       if (!avisou) {
         avisou = true;
         const s = await status(true).catch(() => null);
-        if (s && !s.instalado) console.log('[NervOS] Docker Desktop não está instalado: só os apps do sistema (Projetos) serão gerenciados');
-        else console.log('[NervOS] Docker Desktop fechado: os containers serão ajustados quando ele abrir');
+        if (s && !s.instalado) console.log('[NervOS] Docker não está instalado: só os apps do sistema (Projetos) serão gerenciados');
+        else console.log('[NervOS] Docker não está acessível no momento: os containers serão ajustados assim que o Docker responder');
       }
       if (Date.now() < limite) setTimeout(tentar, 20000).unref();
       else console.log('[NervOS] Docker não respondeu em 30 min; estados dos containers não foram restaurados');
