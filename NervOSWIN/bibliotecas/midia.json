@@ -66,6 +66,28 @@
         { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
       ],
       "restart_policy": "unless-stopped"
+    },
+    {
+      "type": 1,
+      "name": "qbittorrent",
+      "title": "qBittorrent",
+      "description": "Cliente de torrent com interface web: adicione links magnet ou arquivos .torrent pelo navegador e os arquivos vão direto para a pasta do PC (ex.: a biblioteca de filmes do Jellyfin).",
+      "note": "Abra em http://IP-DO-SERVIDOR:8090 com o usuário admin e a senha temporária que aparece nos logs do container (aba Containers); troque a senha em Opções > Interface Web. Aponte /downloads para a pasta de filmes que o Jellyfin lê (ex.: D:\\Media\\Filmes) e /incompletos para uma pasta fora dela (ex.: D:\\Downloads\\Incompletos); depois, em Opções > Downloads, marque \"Manter torrents incompletos em\" /incompletos, para o Jellyfin não ver filmes pela metade. Mantenha a porta do painel igual no PC e no container (8090). Para receber conexões, encaminhe no roteador só a porta 49160 TCP e UDP; nunca exponha a 8090 na internet.",
+      "categories": ["Mídia", "Downloads"],
+      "platform": "linux",
+      "logo": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/qbittorrent.png",
+      "image": "lscr.io/linuxserver/qbittorrent:latest",
+      "web": "8090",
+      "ports": ["8090:8090/tcp", "49160:49160/tcp", "49160:49160/udp"],
+      "volumes": [{ "container": "/downloads" }, { "container": "/incompletos" }, { "container": "/config" }],
+      "env": [
+        { "name": "WEBUI_PORT", "label": "Porta do painel", "default": "8090", "preset": true },
+        { "name": "TORRENTING_PORT", "label": "Porta do torrent", "default": "49160", "preset": true },
+        { "name": "PUID", "label": "PUID", "default": "1000", "preset": true },
+        { "name": "PGID", "label": "PGID", "default": "1000", "preset": true },
+        { "name": "TZ", "label": "Fuso horário", "default": "America/Sao_Paulo", "preset": true }
+      ],
+      "restart_policy": "unless-stopped"
     }
   ]
 }

@@ -17,6 +17,21 @@ definido no **perfil** (aba Usuários > Perfis > Editar): cada disco fica libera
 liberar só algumas pastas de um disco bloqueado. O Administrador sempre vê todos os discos.
 O `PASTAS` do `iniciar.bat` agora só vale para perfis criados antes dessa opção (até serem editados).
 
+**Gerenciar arquivos**:
+- **Clique** num item para abrir (pasta) ou pré-visualizar (arquivo). O caminho no topo é clicável; ← volta uma pasta.
+- **⋯** no fim da linha (ou botão direito) mostra as ações do item: Baixar, Editar texto, Renomear, Mover para…,
+  Copiar para…, Apagar. O **⋯** da barra do topo tem as ações da pasta (baixar como .zip, lixeira, atualizar...).
+- **Vários itens**: marque a caixinha que aparece ao passar o mouse (ou Ctrl/Shift+clique). A barra do topo vira a
+  barra de seleção (Baixar, Mover para…, Copiar para…, Renomear, Apagar); enquanto houver itens marcados, clicar
+  numa linha marca/desmarca. ✕ ou Esc limpa a seleção.
+- **Mover para… / Copiar para…** abrem um navegador de pastas (com **Nova pasta**) para escolher o destino.
+  Também dá para **arrastar** itens para uma pasta da lista ou do caminho no topo (segurando Ctrl, copia).
+- Atalhos: Ctrl+A, Ctrl+X / Ctrl+C e depois Ctrl+V na pasta de destino, F2 renomeia, Delete apaga,
+  Enter abre, Backspace volta.
+- Mover entre discos diferentes (ex.: C:\ para D:\) copia e depois apaga a origem. Se já existir um item com
+  o mesmo nome no destino, o painel pergunta: **manter os dois** (o novo vira `nome (2)`) ou **pular**.
+  Nada é sobrescrito.
+
 **Lixeira**: apagar pela aba Arquivos move o item para a pasta oculta `.nervos-lixeira` na raiz do mesmo disco
 (ex.: `D:\.nervos-lixeira`), então é instantâneo mesmo para pastas grandes. O botão **🗑 Lixeira** lista o que foi
 apagado, com **Restaurar** e **Apagar de vez**; cada um só vê o que conseguiria acessar no lugar original.
@@ -69,6 +84,11 @@ Permissão: "Criar, editar e executar tarefas agendadas" (reiniciar o NervOS tam
   "Reiniciar e desligar o Windows". Para tudo voltar sozinho, ative **Sistema > NervOS abre com o Windows**,
   o Docker Desktop abrindo com o Windows e o logon automático do Windows.
 
+## Início: em execução agora
+Logo abaixo do status do sistema, a seção **Em execução agora** mostra, com os mesmos cards de "Apps do sistema"
+e "Apps do Docker", tudo o que está ligado no momento (apps de docker-compose aparecem num card só), com campo
+de busca. Os botões de cada card (Abrir, Logs, Parar...) seguem as permissões do perfil; ao parar, o app sai da lista.
+
 ## Início: temperatura e saúde dos discos
 O status do sistema mostra as temperaturas que o Windows informa (CPU, placa de vídeo e discos) e a **saúde dos
 discos** (estado S.M.A.R.T.: OK, FALHA PREVISTA ou sem dados). No Windows a temperatura da CPU muitas vezes só
@@ -99,11 +119,35 @@ Registro de quem fez o quê e quando: logins (inclusive senha errada), ligar/par
 arquivos enviados/apagados, mudanças de usuários e perfis, tarefas e reinícios. Busca e filtro por usuário e tipo.
 Guarda as últimas 5.000 em `atividades.json`. Permissão: "Ver o registro de atividades".
 
+## Editar containers
+O botão **Editar** dos containers (Início e Containers) abre as mesmas opções da instalação pela Loja:
+**portas** (porta no PC de cada porta do app; vazio = não publica), **variáveis de ambiente** (editar, remover
+ou adicionar; as que vêm da imagem não aparecem) e **pastas** de dados (vazio = volume do Docker, ou uma pasta do
+PC com **📁 Selecionar**). O Docker não muda isso num container que já existe, então ao salvar o NervOS **recria o
+container** com o mesmo nome, mantendo volumes, redes e o resto da configuração (como no Atualizar); se algo der
+errado, o container antigo volta como estava. Se estava ligado, fica fora do ar por alguns segundos.
+- Trocar a pasta não copia os dados: o app passa a ver o conteúdo da pasta nova (o volume/pasta antigo continua lá).
+- O botão **Abrir** acompanha a porta nova. Porta já usada por outro container ligado é recusada antes de recriar.
+- Containers de docker-compose podem ser editados, mas rodar o compose de novo pode desfazer a mudança.
+- Permissão: "Editar containers" (perigosa). As pastas seguem as liberadas no perfil e a pasta do NervOS não pode ser montada.
+
 ## Atualizar containers
 Na aba Containers, **Atualizar** baixa a versão nova da imagem e recria o container com as mesmas portas,
 variáveis, pastas, volumes e política de reinício. Se algo der errado, o container antigo volta como estava.
 O NervOS verifica sozinho a cada 6 h (ou em **Verificar atualizações**) e marca "⬆ atualização disponível".
 Permissão: "Atualizar containers".
+
+## Desinstalar apps
+Na aba Containers, **Desinstalar** tira o app do Docker Desktop por completo: o container (ou todos os containers,
+se for um app do docker-compose), a imagem, os volumes (com os dados) e as redes dele. Antes de confirmar, a tela
+mostra tudo o que será apagado; se houver volumes, é preciso marcar que entende que os dados serão perdidos.
+- Imagem, volume ou rede que **outro** container (mesmo parado) também usa fica, para não estragar o outro app.
+- **Pastas do PC** montadas no app não são apagadas (podem ter outras coisas); a tela avisa quais eram.
+- Também some do NervOS: o estado lembrado do container, as tarefas agendadas dele (inclusive backups) e, se era
+  um projeto em Docker, o projeto da aba Projetos (os arquivos da pasta ficam).
+- **Remover** (dentro do card) continua apagando só o container e deixando volumes e imagem.
+
+Permissão **sensível**: "Desinstalar apps".
 
 ## Aba Terminal (vários terminais)
 A aba **Terminal** abre vários terminais ao mesmo tempo, cada um numa aba: **+ PowerShell**, **+ CMD** e
@@ -243,9 +287,15 @@ formato do Portainer (v2 ou v3), o padrão usado pela comunidade.
   atualizadas a cada 24 h e guardadas em `cache/`, então a loja funciona mesmo sem internet.
 - Botão **Bibliotecas** (permissão "Importar e remover bibliotecas"): cole a URL de qualquer
   `templates.json`, atualize ou remova. Tem uma sugestão extra com ~430 apps da comunidade (Lissy93).
+- **Clique num app** para ver os detalhes: descrição completa, notas do autor, imagem (com link para o
+  Docker Hub), portas, onde ficam os dados e o que é pedido na instalação. No catálogo próprio, a descrição
+  longa vem do campo opcional `sobre` em `src/catalogo.js`. Descrições de bibliotecas importadas aparecem
+  completas depois da próxima atualização da biblioteca (sozinha em 24 h, ou **Bibliotecas > Atualizar**).
 - Busque por nome, filtre por biblioteca e categoria. Ao clicar em **Instalar**, dá para ajustar
   o nome do container, a porta no PC de cada porta, as variáveis de ambiente e onde ficam os dados
-  (volume do Docker ou uma pasta do PC, ex.: `D:\Midia`).
+  (volume do Docker ou uma pasta do PC, ex.: `D:\Midia`). O botão **📁 Selecionar** ao lado de cada volume abre
+  um navegador para escolher a pasta (só as pastas liberadas no perfil; quem pode editar arquivos também cria
+  pastas novas ali). Pastas que contêm a do NervOS não podem ser usadas.
 - A instalação roda em segundo plano, com o progresso do download no topo da loja.
 - **Bibliotecas locais**: os apps de cada arquivo `.json` na pasta `bibliotecas/` (mesmo formato) entram na
   biblioteca **NervOS**, junto com o catálogo próprio. As importadas por URL continuam separadas.
@@ -272,6 +322,12 @@ formato do Portainer (v2 ou v3), o padrão usado pela comunidade.
 - **ConvertX** (porta 3000): converte arquivos enviados pelo navegador: vídeo → MP3 e imagens (PNG, JPG, WEBP,
   HEIC, AVIF...), entre outros. A primeira conta criada vira a conta do painel. Preencha a **chave secreta das
   sessões** na instalação para o login não cair a cada reinício. Os arquivos são apagados sozinhos (padrão: 24 h).
+- **qBittorrent** (porta 8090): cliente de torrent pela web. Aponte `/downloads` para a pasta de filmes que o
+  Jellyfin lê (ex.: `D:\Media\Filmes`) e `/incompletos` para uma pasta fora dela (ex.: `D:\Downloads\Incompletos`);
+  depois, em **Opções > Downloads**, marque "Manter torrents incompletos em" `/incompletos`. Entre com `admin` e a
+  senha temporária que aparece nos **Logs** do container, e troque-a em **Opções > Interface Web**. Para receber
+  conexões, encaminhe no roteador só a porta 49160 TCP e UDP (nunca a 8090). O Jellyfin em Docker não percebe
+  arquivos novos sozinho: agende "Escanear biblioteca de mídia" nas tarefas agendadas dele.
 - MeTube e yt-dlp Web UI não têm login: qualquer pessoa da rede consegue usar. Não exponha essas portas na internet.
 
 ### Comunicação (`bibliotecas/comunicacao.json`)
@@ -280,6 +336,27 @@ formato do Portainer (v2 ou v3), o padrão usado pela comunidade.
   Na primeira execução, a chave de administrador (linha com `token`) aparece nos **Logs** do container: no
   cliente, use **Usar chave de privilégio**. Aponte o volume `/var/tsserver` para uma pasta do PC (ex.: `D:\TeamSpeak`).
 - Para amigos de fora da rede, libere 9987 UDP e 30033 TCP no firewall do Windows e no roteador.
+
+### Rede e acesso externo (`bibliotecas/rede.json`)
+- **Nginx Proxy Manager** (painel na porta 81): publica um app do servidor (ex.: Jellyfin) num endereço
+  `https://` com certificado Let's Encrypt automático, usando um domínio ou DDNS (ex.: No-IP).
+  1. No roteador, reserve o IP do servidor e encaminhe só **80 e 443 TCP** para ele (nunca a 81, nem a porta
+     do app). O IP público dinâmico é resolvido pelo DDNS (cliente DUC da No-IP ou opção DDNS do roteador).
+  2. Abra `http://IP-DO-SERVIDOR:81`, crie/troque o usuário e a senha (padrão antigo: `admin@example.com` /
+     `changeme`).
+  3. **Hosts > Proxy Hosts > Add**: o domínio, scheme `http`, host `host.docker.internal` e a porta do app
+     (Jellyfin: 8096); marque **Block Common Exploits** e **Websockets Support**; na aba **SSL**, peça um
+     certificado novo e marque **Force SSL**, **HTTP/2** e **HSTS**.
+  4. No Jellyfin (**Painel > Rede**), coloque o IP do proxy em **Known proxies**, para ele ver o IP real
+     de quem acessa e o bloqueio por tentativas de senha funcionar.
+- As portas 80 e 443 precisam estar livres no Windows (IIS e outros servidores web usam a 80).
+- Não publique o NervOS pelo proxy (ele tem terminal e arquivos do servidor): para o painel, use uma VPN como o Tailscale.
+- **DuckDNS** (sem porta nem página web): mantém `meunome.duckdns.org` apontando para o IP da casa. Use quando a
+  operadora bloqueia as portas 80/443 (sem elas o Let's Encrypt não valida pela porta 80, e a No-IP grátis não
+  permite validar pelo DNS). Preencha o subdomínio (só o nome) e o token do duckdns.org; nos **Logs** deve aparecer
+  "Your IP was updated". No NPM, crie o certificado em **SSL Certificates > Add > Let's Encrypt** com
+  **Use a DNS Challenge** (DuckDNS, `dns_duckdns_token=SEU_TOKEN`), encaminhe no roteador uma porta alta
+  (ex.: 8920) para a 443 do NPM e acesse `https://meunome.duckdns.org:8920`.
 
 Para incluir um app no catálogo próprio, adicione um item em `src/catalogo.js`:
 `{ id, nome, desc, imagem, portas: { portaContainer: portaPC }, vol: ["/pasta/dados"] }`

@@ -1,12 +1,13 @@
 // Loja de apps: catalogo (com bibliotecas importadas) e instalacao no Docker Desktop
 const router = require('express').Router();
-const fs = require('fs'), crypto = require('crypto');
+const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const loja = require('../loja');
+const discos = require('../discos');
 const { docker, puxarImagem, traduzirErro, dockerPath } = require('../docker');
 const { exigir } = require('../auth');
 const estados = require('../estados');
 const atividades = require('../atividades');
-const { rota, erro, seguro, semProtegida } = require('../util');
+const { rota, erro, seguro, ehRaiz, dentroDe, protegido, contemProtegida, semProtegida, naLixeira } = require('../util');
 
 const POR_PAGINA = 48, MAX_POR_PAGINA = 120;   // a tela pede o tamanho da pagina (colunas x 3 linhas)
 const NOME_CONTAINER = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
@@ -41,6 +42,27 @@ router.get('/catalogo', exigir('loja.instalar'), rota(async (req, res) => {
     categorias: Object.entries(contagem).sort((a, b) => b[1] - a[1]).slice(0, 60).map(([nome, n]) => ({ nome, n })),
     bibliotecas: libs.map(b => ({ id: b.id, nome: b.nome, total: b.total }))
   });
+}));
+
+// seletor de pasta dos volumes na instalacao: so pastas, dentro das liberadas para o perfil
+// (quem instala apps pode nao ter a permissao de ver arquivos, por isso uma rota propria)
+const OCULTAS = new Set(['$recycle.bin', 'system volume information']);
+router.get('/loja/pastas', exigir('loja.instalar'), rota((req, res) => {
+  const raizes = req.user.pastas;
+  if (!req.query.p) return res.json({ caminho: '', pai: null, raiz: '', podeUsar: false, itens: raizes.map(r => ({ nome: r, caminho: r, pasta: true, disco: discos.ehDisco(r) })) });
+  const d = seguro(req.query.p, req.user);
+  if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw erro(404, 'Pasta não encontrada');
+  const itens = [], esconder = contemProtegida(d, req.user);
+  for (const n of fs.readdirSync(d)) {
+    try {
+      const f = path.join(d, n);
+      if (OCULTAS.has(n.toLowerCase()) || (esconder && protegido(f, req.user)) || naLixeira(f) || !fs.statSync(f).isDirectory()) continue;
+      itens.push({ nome: n, caminho: f, pasta: true });
+    } catch { }
+  }
+  const raiz = raizes.filter(b => dentroDe(d, b)).sort((a, b) => b.length - a.length)[0] || '';
+  // podeUsar: a instalacao recusa montar uma pasta que contenha a do NervOS
+  res.json({ caminho: d, pai: ehRaiz(d, raizes) ? '' : path.dirname(d), raiz, podeUsar: !contemProtegida(d, req.user), itens: itens.sort((a, b) => a.nome.localeCompare(b.nome)) });
 }));
 
 router.get('/catalogo/app', exigir('loja.instalar'), rota((req, res) => {

@@ -187,16 +187,18 @@ const botoesProjeto = p => {
         + `<button class="btn" onclick="logsProjeto(${q(p.nome)})">Logs</button>`
         + (pode('projetos.gerenciar') ? `<button class="btn" onclick="editarProjeto(${q(p.nome)})">Editar</button><button class="btn d" onclick="removerProjeto(${q(p.nome)})">Remover</button>` : '');
 };
-// botoes de um container, conforme as permissoes
-const botoesContainer = (c, completo) => {
+// botoes de um container, conforme as permissoes (membro = container dentro do card de um app do compose)
+const botoesContainer = (c, completo, membro) => {
     const on = c.estado === 'running';
     return (pode('containers.controlar') ? (on
         ? `<button class=btn onclick="acao('${c.id}','restart')">Reiniciar</button><button class=btn onclick="acao('${c.id}','stop')">Parar</button>${completo ? `<button class=btn onclick="acao('${c.id}','reset')">Reset</button>` : ''}`
         : `<button class="btn p" onclick="acao('${c.id}','start')">Iniciar</button>`) : '')
         + `<button class=btn onclick="logs('${c.id}')">Logs</button>`
         + (on && pode('containers.terminal') ? `<button class=btn onclick="modalTerminal('${c.id}', ${q(c.nome)})" title="Rodar comandos dentro do container">Terminal</button>` : '')
+        + (pode('containers.editar') ? `<button class=btn onclick="editarContainer('${c.id}')" title="Portas, variáveis e pastas do container">Editar</button>` : '')
         + (completo && c.atualizavel && pode('containers.atualizar') ? `<button class="btn ${c.atualizacao ? 'p' : ''}" onclick="confirmarAtualizacao('${c.id}', ${q(c.nome)})">Atualizar</button>` : '')
-        + (completo && pode('containers.remover') ? `<button class="btn d" onclick="removerContainer('${c.id}', ${q(c.nome)})">Remover</button>` : '');
+        + (completo && pode('containers.remover') ? `<button class="btn d" onclick="removerContainer('${c.id}', ${q(c.nome)})">Remover</button>` : '')
+        + (completo && !membro && pode('containers.desinstalar') ? `<button class="btn d" onclick="desinstalarApp('${c.id}')" title="Apaga o container, a imagem, os volumes e as redes do app">Desinstalar</button>` : '');
 };
 
 // ---- listas de apps com filtro (Inicio, Projetos e Containers) ----
@@ -236,13 +238,13 @@ const cardProjeto = p => `
         </div>
         ${camadaCarregando('p:' + p.nome)}
     </div>`;
-const cardContainer = (c, completo) => `
+const cardContainer = (c, completo, membro) => `
     <div class="card app-mini${classeCard('c:' + c.id)}">
         <div class="topo"><h3 title="${esc(c.nome)}">${esc(c.nome)}</h3>${pill(c.estado === 'running')}</div>
         <div class="mu linha1" title="${esc(c.imagem)}">${esc(c.imagem)}</div>
         <div class="mu linha1">${esc(c.status || c.estado || '')}</div>
         ${c.atualizacao ? '<span class="selo-atualizacao" title="Existe uma versão mais nova desta imagem">⬆ atualização disponível</span>' : ''}
-        <div class="acoes">${c.estado === 'running' ? botoesWeb(c) : ''}${botoesContainer(c, completo)}</div>
+        <div class="acoes">${c.estado === 'running' ? botoesWeb(c) : ''}${botoesContainer(c, completo, membro)}</div>
         ${camadaCarregando('c:' + c.id)}
     </div>`;
 
@@ -282,14 +284,15 @@ const cardGrupo = (g, completo) => {
     const controles = pode('containers.controlar') ? (g.rodando
         ? `${g.rodando < n ? `<button class="btn p" onclick="acaoGrupo(${nm},'start')">Iniciar todos</button>` : ''}<button class=btn onclick="acaoGrupo(${nm},'restart')">Reiniciar</button><button class=btn onclick="acaoGrupo(${nm},'stop')">Parar</button>`
         : `<button class="btn p" onclick="acaoGrupo(${nm},'start')">Iniciar</button>`) : '';
+    const desinstalar = completo && pode('containers.desinstalar') ? `<button class="btn d" onclick="desinstalarApp('${g.membros[0].id}')" title="Apaga todos os containers, imagens, volumes e redes do app">Desinstalar</button>` : '';
     return `
     <div class="card app-mini grupo${aberto ? ' aberto' : ''}${classeCard('g:' + g.nome)}">
         <div class="topo"><h3 title="${esc(g.nome)}">${esc(g.nome)}</h3>${estado}</div>
         <div class="mu linha1" title="${esc(servicos)}">${n} containers · ${esc(servicos)}</div>
         <div class="mu linha1">${g.rodando === n ? 'Todos rodando' : g.rodando ? `${g.rodando} de ${n} rodando` : 'Todos parados'}</div>
         ${g.membros.some(m => m.atualizacao) ? '<span class="selo-atualizacao" title="Algum container deste app tem versão mais nova">⬆ atualização disponível</span>' : ''}
-        <div class="acoes">${g.membros.filter(m => m.estado === 'running').map(botoesWeb).join('')}${controles}</div>
-        ${aberto ? `<div class="grid apps-grid grupo-membros">${g.membros.map(m => cardContainer(m, completo)).join('')}</div>` : ''}
+        <div class="acoes">${g.membros.filter(m => m.estado === 'running').map(botoesWeb).join('')}${controles}${desinstalar}</div>
+        ${aberto ? `<div class="grid apps-grid grupo-membros">${g.membros.map(m => cardContainer(m, completo, true)).join('')}</div>` : ''}
         <button class="aba-grupo" onclick="alternarGrupo(${nm})" aria-expanded="${aberto}">${aberto ? '▴ recolher' : `▾ ver os ${n} containers`}</button>
         ${camadaCarregando('g:' + g.nome)}
     </div>`;
@@ -307,16 +310,22 @@ const SECOES = {
     sis: { vazio: 'Nenhum app do sistema cadastrado.', on: p => p.status === 'running', texto: p => [p.nome, p.pasta, p.porta].join(' '), card: cardProjeto, aba: 'projetos', limite: 12 },
     dk: { ...SECAO_CONTAINERS(false), aba: 'apps', limite: 12 },
     proj: { vazio: 'Nenhum projeto adicionado ainda.', on: p => p.status === 'running', texto: p => [p.nome, p.pasta, p.porta].join(' '), card: cardProjeto },
-    cont: SECAO_CONTAINERS(true)
+    cont: SECAO_CONTAINERS(true),
+    // Inicio > Em execucao agora: apps do sistema e do Docker ligados, com os mesmos cards das outras listas
+    exec: {
+        vazio: 'Nada rodando agora.', on: () => true,
+        texto: x => 'estado' in x || x.membros ? SECAO_CONTAINERS(false).texto(x) : SECOES.sis.texto(x),
+        card: x => 'estado' in x || x.membros ? SECAO_CONTAINERS(false).card(x) : cardProjeto(x)
+    }
 };
 const FILTROS = {}, DADOS = {};
 
-// campo de busca + Todos/Online/Offline (com contagem)
-const barraFiltro = k => {
+// campo de busca + Todos/Online/Offline (com contagem); sem estado: so a busca (lista que so tem apps ligados)
+const barraFiltro = (k, comEstado = true) => {
     const f = FILTROS[k] = FILTROS[k] || { q: '', st: '' };
     return `<div class="filtro-bar">
         <input id="f-${k}" placeholder="Filtrar por nome, imagem, pasta ou porta..." value="${esc(f.q)}" autocomplete="off" oninput="filtrarLista('${k}', this.value)">
-        <select id="fs-${k}" onchange="filtrarLista('${k}', null, this.value)"></select>
+        ${comEstado ? `<select id="fs-${k}" onchange="filtrarLista('${k}', null, this.value)"></select>` : ''}
     </div>`;
 };
 const areaLista = k => `<div class="grid apps-grid" id="l-${k}"></div><div class="mais" id="m-${k}"></div>`;
@@ -497,6 +506,7 @@ const V = {
         if (!$('#ini')) {
             const partes = [];
             if (s) partes.push('<div class="card" style="min-width:0;"><h3>Status do sistema</h3><div id="ini-status"></div></div>');
+            if (apps || dockerApps) partes.push(`<div class="card" style="min-width:0;"><div class="secao-topo"><h3>Em execução agora</h3>${barraFiltro('exec', false)}<span class="mu" id="exec-n"></span></div>${areaLista('exec')}<div class="mu" id="exec-aviso" style="margin-top:8px;"></div></div>`);
             if (apps) partes.push(`<div class="card" style="min-width:0;"><div class="secao-topo"><h3>Apps do sistema</h3>${barraFiltro('sis')}</div>${areaLista('sis')}</div>`);
             if (dockerApps) partes.push(`<div class="card" style="min-width:0;"><div class="secao-topo"><h3>Apps do Docker</h3>${barraFiltro('dk')}</div>${areaLista('dk')}</div>`);
             if (!partes.length) partes.push(`<div class=card><h3>Bem-vindo, ${esc(ME.usuario)}</h3><div class=mu>Seu perfil ainda não tem permissões. Peça a um administrador para liberar o que você precisa.</div></div>`);
@@ -506,6 +516,15 @@ const V = {
         if (apps) { DADOS.sis = apps.filter(p => p.tipo === 'local'); desenharLista('sis'); }
         if (dockerApps && dockerApps.erroDocker) { await statusDocker(); mostrarAvisosDocker(); }
         else if (dockerApps) { DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker(); DADOS.dk = agruparContainers(dockerApps); desenharLista('dk'); }
+        // em execucao: os ligados das duas listas acima (com o Docker fechado, so os apps do sistema)
+        if ($('#l-exec')) {
+            const dockerFora = !!(dockerApps && dockerApps.erroDocker);
+            const sis = apps ? DADOS.sis.filter(SECOES.sis.on) : [], dk = dockerApps && !dockerFora ? DADOS.dk.filter(SECOES.dk.on) : [];
+            DADOS.exec = [...sis, ...dk].sort((a, b) => a.nome.localeCompare(b.nome));
+            desenharLista('exec');
+            $('#exec-n').textContent = DADOS.exec.length ? `${DADOS.exec.length} rodando · ${sis.length} do sistema · ${dk.length} do Docker` : '';
+            $('#exec-aviso').textContent = dockerFora ? 'O Docker Desktop não está respondendo: os containers não aparecem aqui.' : '';
+        }
     },
     async apps() {
         let l = null, falha = null;
@@ -576,7 +595,11 @@ const V = {
     },
     async arquivos(p = '') {
         const j = await api('/api/arquivos?p=' + encodeURIComponent(p));
-        AR = j.caminho;
+        fecharMenuArq();
+        if (j.caminho !== AR) { AR_SEL.clear(); AR_ULTIMO = null; AR_VISTA.q = ''; }   // outra pasta: comeca sem selecao nem filtro
+        AR = j.caminho; AR_RAIZ = j.raiz || ''; AR_ITENS = j.itens;
+        const existem = new Set(j.itens.map(i => i.caminho));
+        [...AR_SEL].forEach(f => { if (!existem.has(f)) AR_SEL.delete(f); });   // apagados/movidos saem da selecao
         if (!j.caminho) {   // raiz: discos (com uso) e pastas liberadas para o perfil
             $('#m').innerHTML = `<div class=card><div class="topo"><h3>Discos e pastas</h3>${pode('arquivos.apagar') ? '<button class="btn" style="margin:0;" onclick="modalLixeira()">🗑 Lixeira</button>' : ''}</div>${j.itens.length ? `<div class="discos-grid">${j.itens.map(i => {
                 const d = i.disco, pct = d && d.total ? (d.usado / d.total * 100) : null;
@@ -587,17 +610,28 @@ const V = {
             }).join('')}</div>` : '<div class=mu>Nenhum disco ou pasta liberado para o seu perfil. Peça a um administrador.</div>'}</div>`;
             return;
         }
-        const ed = pode('arquivos.editar'), ap = pode('arquivos.apagar');
-        const icone = i => i.pasta ? '📁' : EXT_IMAGEM.test(i.nome) ? '🖼️' : EXT_TEXTO.test(i.nome) ? '📃' : '📄';
-        $('#m').innerHTML = `<div class=card>
-<div class="mu" style="word-break:break-all;">${esc(j.caminho)}</div>
-<div class=row><a onclick="V.arquivos(${q(j.pai)})">⬆ Voltar</a><span class="arq-acoes">
-    <button class=btn onclick="baixarZip(${q(j.caminho)})" title="Baixa esta pasta inteira compactada">⬇ Baixar pasta (.zip)</button>
-    ${ed ? `<button class=btn onclick="novaPasta()">Nova pasta</button><label class="btn p">⬆ Enviar arquivos<input type=file multiple hidden onchange="enviar(this)"></label>` : ''}
-    ${ap ? '<button class=btn onclick="modalLixeira()" title="Itens apagados pelo painel">🗑 Lixeira</button>' : ''}
-</span></div>
-${ed ? '<div class="mu dica-arrastar">Dica: arraste arquivos do seu computador para esta janela para enviar.</div>' : ''}
-${j.itens.map(i => `<div class=row><a onclick="${i.pasta ? `V.arquivos(${q(i.caminho)})` : `abrirArquivo(${q(i.caminho)})`}" title="${i.pasta ? 'Abrir pasta' : 'Pré-visualizar'}">${icone(i)} ${esc(i.nome)}</a><span class="mu arq-icones">${i.pasta ? `<a title="Baixar como .zip" onclick="baixarZip(${q(i.caminho)})">⬇</a>` : `${tamanho(i.tam)} <a title="Baixar" onclick="baixar(${q(i.caminho)})">⬇</a> <a title="${ed ? 'Editar texto' : 'Ver texto'}" onclick="editar(${q(i.caminho)})">📝</a>`}${ed ? ` <a title="Renomear ou mover" onclick="renomear(${q(i.caminho)})">✏️</a> <a title="Copiar" onclick="copiar(${q(i.caminho)})">⧉</a>` : ''}${ap ? ` <a title="Apagar" onclick="apagar(${q(i.caminho)})">🗑</a>` : ''}</span></div>`).join('') || '<div class=mu style="padding:8px 6px;">Pasta vazia.</div>'}</div>`;
+        const ed = pode('arquivos.editar');
+        const col = (k, t) => `<a class="${AR_VISTA.ord === k ? 'on' : ''}" onclick="ordenarArq('${k}')" title="Ordenar por ${t.toLowerCase()}">${t}${AR_VISTA.ord === k ? (AR_VISTA.inv ? ' ↓' : ' ↑') : ''}</a>`;
+        // barra normal e barra de selecao ficam no mesmo lugar (uma ou outra aparece);
+        // a normal nao e redesenhada, entao o filtro nao perde o foco
+        $('#m').innerHTML = `<div class="card arq" id="arq" oncontextmenu="menuArq(event, null)">
+<div class="arq-barra arq-normal">
+    <button class="btn arq-ic" onclick="V.arquivos(${q(j.pai)})" title="Voltar para a pasta acima (Backspace)">←</button>
+    <div class="trilha" role="navigation" aria-label="Caminho">${trilhaArq(j.caminho, AR_RAIZ, 'V.arquivos', true)}</div>
+    <span class="arq-ferramentas">
+        <input id="arq-q" type="search" placeholder="Filtrar…" autocomplete="off" value="${esc(AR_VISTA.q)}" oninput="AR_VISTA.q=this.value;desenharArquivos()">
+        ${ed ? `<button class="btn" onclick="novaPasta()">+ Pasta</button><label class="btn p">⬆ Enviar<input type=file multiple hidden onchange="enviar(this)"></label>` : ''}
+        <button class="btn arq-ic arq-menu-btn" onclick="menuArq(event, null)" title="Mais opções">⋯</button>
+    </span>
+</div>
+<div class="arq-barra arq-sel" id="arq-sel"></div>
+<div id="arq-area"></div>
+<div class="arq-cab"><input type="checkbox" class="arq-check" id="arq-todos" title="Selecionar tudo (Ctrl+A)" onclick="selecionarTudoArq(this.checked)">${col('nome', 'Nome')}<span class="arq-tam">${col('tam', 'Tamanho')}</span><span class="arq-data">${col('mod', 'Modificado')}</span><span></span></div>
+<div id="arq-lista"></div>
+<div class="arq-rodape mu"><span id="arq-n"></span>${ed ? '<span>Arraste arquivos do computador para cá para enviar · botão direito para mais opções</span>' : ''}</div>
+</div>`;
+        desenharArquivos();
+        const t = $('#arq .trilha'); if (t) t.scrollLeft = t.scrollWidth;   // caminho longo: mostra o fim (a pasta atual)
     },
     async usuarios() {
         const [us, ps, cat] = await Promise.all([api('/api/usuarios'), api('/api/perfis'), catalogoPerm()]);
@@ -641,6 +675,44 @@ ${j.itens.map(i => `<div class=row><a onclick="${i.pasta ? `V.arquivos(${q(i.cam
     }
 };
 
+// ---- editar container: as mesmas opcoes da instalacao (portas, variaveis, pastas); o servidor recria o container ----
+const linhaEnv = (n = '', v = '') => `<div class="ed-env"><input class="ed-env-n" value="${esc(n)}" placeholder="NOME" autocomplete="off" spellcheck="false"><input class="ed-env-v" value="${esc(v)}" placeholder="valor" autocomplete="off" spellcheck="false"><button type="button" class="btn" onclick="this.parentNode.remove()" title="Remover variável">✕</button></div>`;
+async function editarContainer(id) {
+    let c;
+    try { c = await api(`/api/containers/${id}/config`); } catch (e) { if (e) alert(e.message); return; }
+    const portas = c.rede === 'host' ? '<p class="mu">Este container usa a rede do host: as portas não são mapeadas.</p>'
+        : c.portas.length ? `<div class="form-grid">${c.portas.map((p, i) => p.qtd > 1
+            ? `<label class="mu">${p.container}-${p.container + p.qtd - 1}/${p.proto}</label><div class="faixa-porta"><input class="ed-porta" data-i="${i}" type="number" min="1" max="65535" value="${p.host ?? ''}" placeholder="não publicada"><span class="mu">faixa de ${p.qtd} portas (informe a primeira)</span></div>`
+            : `<label class="mu">${p.container}/${p.proto}</label><input class="ed-porta" data-i="${i}" type="number" min="1" max="65535" value="${p.host ?? ''}" placeholder="não publicada">`).join('')}</div>`
+        : '<p class="mu">A imagem não declara portas.</p>';
+    const volumes = c.volumes.length ? `<div class="form-grid">${c.volumes.map((v, i) => `<label class="mu" title="${esc(v.destino)}">${esc(v.destino)}${v.somenteLeitura ? ' (leitura)' : ''}</label>
+            <div class="vol-campo"><input class="in-vol" data-i="${i}" value="${v.tipo === 'pasta' ? esc(v.origem) : ''}" placeholder="${v.tipo === 'volume' && !v.anonimo ? `volume do Docker: ${esc(v.origem)}` : 'volume do Docker'}" autocomplete="off"><button type="button" class="btn" onclick="escolherPastaVolume(${i})" title="Escolher uma pasta do PC">📁 Selecionar</button></div>`).join('')}</div>
+            <p class="mu">Trocar a pasta não copia os dados: o app passa a ver o que tem na pasta nova. O volume ou a pasta antiga continua guardado.</p>`
+        : '<p class="mu">Este container não tem pastas montadas.</p>';
+    modalConfirmar('Editar ' + c.nome, `
+        ${c.compose ? `<p class="aviso-txt">⚠ Este container faz parte do docker-compose <b>${esc(c.compose)}</b>. Se o compose for executado de novo, ele pode desfazer estas mudanças.</p>` : ''}
+        <div class="mu" style="word-break:break-all;">Imagem: ${esc(c.imagem)}</div>
+        <p class="mu">Ao salvar, o container é recriado com a configuração nova${c.rodando ? ' e fica fora do ar por alguns segundos' : ''}. Dados e volumes são mantidos; se algo der errado, o container antigo volta como estava.</p>
+        <div class="sec">Portas <span class="mu">porta no PC para cada porta do app (vazio = não publica)</span></div>${portas}
+        <div class="sec">Variáveis de ambiente <span class="mu">as que vêm da imagem não aparecem aqui</span></div>
+        <div id="ed-envs">${c.env.map(e => linhaEnv(e.nome, e.valor)).join('')}</div>
+        <button type="button" class="btn" onclick="document.getElementById('ed-envs').insertAdjacentHTML('beforeend', linhaEnv())">+ Variável</button>
+        <div class="sec">Dados <span class="mu">vazio = volume do Docker; ou uma pasta do PC, ex.: D:\\Midia</span></div>${volumes}`,
+        'Salvar e recriar', async () => {
+            const portas = [], volumes = [];
+            document.querySelectorAll('#confirm-modal .ed-porta').forEach(i => { portas[i.dataset.i] = i.value; });
+            document.querySelectorAll('#confirm-modal .in-vol').forEach(i => { volumes[i.dataset.i] = i.value; });
+            const env = [...document.querySelectorAll('#confirm-modal .ed-env')].map(r => ({ nome: r.querySelector('.ed-env-n').value.trim(), valor: r.querySelector('.ed-env-v').value }))
+                .filter(e => e.nome || e.valor);   // linha vazia: ignora
+            const ok = $('#cf-ok'), rotulo = ok.textContent;
+            ok.textContent = 'Recriando…';
+            try {
+                const r = await api(`/api/containers/${id}/config`, { method: 'PUT', body: JSON.stringify({ portas, env, volumes }) });
+                if (r.mudou) setTimeout(render, 0);
+            } finally { if (document.getElementById('cf-ok')) ok.textContent = rotulo; }
+        }, 'modal-md');
+}
+
 // ---- atualizar container: baixa a imagem nova e recria mantendo dados e configuracao ----
 function confirmarAtualizacao(id, nome) {
     modalConfirmar('Atualizar ' + nome, `
@@ -679,6 +751,31 @@ function removerContainer(id, nome) {
         await api(`/api/containers/${id}/remove`, { method: 'POST' });
         render();
     });
+}
+
+// ---- desinstalar: mostra tudo o que sai do Docker Desktop antes de confirmar ----
+async function desinstalarApp(id) {
+    let p;
+    try { p = await api(`/api/containers/${id}/desinstalar`); } catch (e) { if (e) alert(e.message); return; }
+    const lista = (titulo, l) => l.length ? `<p style="margin:10px 0 4px;"><b>${titulo}</b></p><ul class="mu" style="margin:0;padding-left:18px;">${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+    const corpo = `<p>Desinstalar <b>${esc(p.app)}</b>? Tudo isto será apagado do Docker Desktop:</p>`
+        + lista('Containers', p.containers) + lista('Imagens', p.imagens) + lista('Volumes (com os dados do app)', p.volumes) + lista('Redes', p.redes)
+        + (p.mantidas.length ? `<p class="mu">Imagem mantida porque outro container também usa: ${esc(p.mantidas.join(', '))}</p>` : '')
+        + (p.pastas.length ? `<p class="mu">Pastas do PC usadas pelo app <b>não</b> são apagadas: ${esc(p.pastas.join(', '))}</p>` : '')
+        + '<p class="mu">As tarefas agendadas deste app também são removidas.</p>'
+        + (p.volumes.length ? '<label style="display:flex;gap:6px;align-items:center;margin-top:10px;"><input type="checkbox" id="ds-ok"> Entendo que os dados do app serão apagados e não dá para desfazer</label>' : '');
+    modalConfirmar('Desinstalar app', corpo, 'Desinstalar', async () => {
+        const marcado = $('#ds-ok');
+        if (marcado && !marcado.checked) throw new Error('Marque a confirmação para apagar os dados');
+        const ok = $('#cf-ok');
+        ok.textContent = 'Desinstalando…';
+        let r;
+        try { r = await api(`/api/containers/${id}/desinstalar`, { method: 'POST' }); }
+        catch (e) { ok.textContent = 'Desinstalar'; throw e; }
+        render();
+        // o modal de confirmacao fecha logo depois desta funcao: o aviso abre em seguida
+        if (r.falhas.length) setTimeout(() => modalConfirmar('Desinstalação incompleta', `<p>${esc(r.app)} : nem tudo foi apagado.</p>${lista('Falhas', r.falhas)}<p class="mu">Dá para apagar o que sobrou em Containers → Imagens e volumes.</p>`, null, null), 0);
+    }, 'modal-md');
 }
 
 // ---- imagens, volumes e redes do Docker: espaco usado e limpeza ----
@@ -1188,18 +1285,71 @@ window.addEventListener('resize', () => {
 });
 const FASES = { baixando: 'baixando imagem', criando: 'criando container', iniciando: 'iniciando', concluido: 'instalado ✔', erro: 'falhou' };
 
+const logoApp = a => a.logo ? `<img src="${esc(a.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'app-sem-logo',textContent:'📦'}))">` : '<div class="app-sem-logo">📦</div>';
+// o card inteiro abre os detalhes; o botao Instalar vai direto para a instalacao
 const cardApp = a => `
-    <div class="card app-card">
+    <div class="card app-card clicavel" tabindex="0" role="button" title="Ver detalhes de ${esc(a.nome)}" onclick="detalhesApp(${q(a.chave)})" onkeydown="if((event.key==='Enter'||event.key===' ')&&event.target===this){event.preventDefault();detalhesApp(${q(a.chave)})}">
         <div class="app-topo">
-            ${a.logo ? `<img src="${esc(a.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'app-sem-logo',textContent:'📦'}))">` : '<div class="app-sem-logo">📦</div>'}
+            ${logoApp(a)}
             <div style="min-width:0;"><h3>${esc(a.nome)}</h3><span class="tag" style="margin:0;">${esc(LOJA.bibs[a.biblioteca] || a.biblioteca)}</span></div>
         </div>
         <div class="mu app-desc">${esc(a.desc || 'Sem descrição.')}</div>
         <div class="acoes">
             ${a.instalado ? '<span class="status-pill" style="margin:0;">instalado</span>' : ''}
-            <button class="btn ${a.instalado ? '' : 'p'}" onclick="modalInstalar(${q(a.chave)})">${a.instalado ? 'Instalar outra cópia' : 'Instalar'}</button>
+            <button class="btn ${a.instalado ? '' : 'p'}" onclick="event.stopPropagation();modalInstalar(${q(a.chave)})">${a.instalado ? 'Instalar outra cópia' : 'Instalar'}</button>
+            <span class="mu app-mais">Detalhes →</span>
         </div>
     </div>`;
+
+// ---- detalhes de um app da loja: descricao completa, notas e o que ele precisa ----
+function fecharDetalhesApp() { const m = document.getElementById('app-modal'); if (m) m.remove(); }
+// pagina do Docker Hub (so para imagens de la: sem dominio de outro registro na frente)
+const linkHub = img => {
+    const sem = String(img || '').split('@')[0].replace(/:[^/]*$/, ''), partes = sem.split('/');
+    if (partes.length > 1 && /[.:]|^localhost$/.test(partes[0])) return '';
+    return partes.length === 1 ? `https://hub.docker.com/_/${encodeURIComponent(sem)}` : `https://hub.docker.com/r/${partes.map(encodeURIComponent).join('/')}`;
+};
+async function detalhesApp(chave) {
+    let a;
+    try { a = await api('/api/catalogo/app?chave=' + encodeURIComponent(chave)); } catch (e) { if (e) alert(e.message); return; }
+    const instalado = !!((LOJA.itens || []).find(x => x.chave === chave) || {}).instalado;
+    const hub = linkHub(a.imagem), envVis = a.env.filter(e => !e.fixo);
+    const portas = a.rede === 'host' ? '<span class="mu">usa a rede do host (portas não são mapeadas)</span>'
+        : a.portas.length ? a.portas.map(p => `<code>${p.qtd > 1 ? `${p.host}-${p.host + p.qtd - 1}` : p.host}</code> <span class="mu">→ ${p.container}${p.qtd > 1 ? `-${p.container + p.qtd - 1}` : ''}/${p.proto}</span>`).join('<br>') : '<span class="mu">nenhuma</span>';
+    const web = a.web ? a.web.split(',').map(x => { const [p, e] = x.split(':'); return `${e || 'http'}://${location.hostname}:${p}`; }) : [];
+    fecharDetalhesApp();
+    const bg = document.createElement('div');
+    bg.id = 'app-modal';
+    bg.className = 'modal-bg';
+    bg.addEventListener('mousedown', e => { if (e.target === bg) fecharDetalhesApp(); });
+    bg.innerHTML = `
+        <div class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="ad-titulo">
+            <div class="modal-h">
+                <div class="app-topo app-det-topo">${logoApp(a)}<div style="min-width:0;"><h3 id="ad-titulo">${esc(a.nome)}</h3>
+                    <div class="app-det-tags"><span class="tag">${esc(LOJA.bibs[a.biblioteca] || a.biblioteca)}</span>${(a.categorias || []).map(c => `<span class="tag">${esc(c)}</span>`).join('')}${instalado ? '<span class="status-pill" style="margin:0 0 0 6px;">instalado</span>' : ''}</div></div></div>
+                <button class="btn" style="margin:0;" onclick="fecharDetalhesApp()" title="Fechar">✕</button>
+            </div>
+            <div class="modal-b">
+                <div class="app-det-desc">${esc(a.sobre || a.desc || 'Este app não tem descrição.')}</div>
+                ${a.nota ? `<div class="sec">Notas do autor</div><div class="mu app-det-desc">${esc(a.nota)}</div>` : ''}
+                ${a.privilegiado ? '<p class="aviso-txt">⚠ Pede <b>modo privilegiado</b>: o container tem acesso total à máquina virtual do Docker.</p>' : ''}
+                <div class="sec">Detalhes técnicos</div>
+                <dl class="app-det-info">
+                    <dt>Imagem</dt><dd><code>${esc(a.imagem)}</code>${hub ? ` · <a class="link" href="${esc(hub)}" target="_blank" rel="noopener noreferrer">ver no Docker Hub ↗</a>` : ''}</dd>
+                    <dt>Portas</dt><dd>${portas}</dd>
+                    ${web.length ? `<dt>Endereço</dt><dd>${web.map(u => `<code>${esc(u)}</code>`).join('<br>')} <span class="mu">depois de instalado</span></dd>` : ''}
+                    <dt>Dados</dt><dd>${a.volumes.length ? a.volumes.map(v => `<code>${esc(v.container)}</code>${v.somenteLeitura ? ' <span class="mu">(leitura)</span>' : ''}`).join('<br>') : '<span class="mu">não guarda dados em volume</span>'}</dd>
+                    ${envVis.length ? `<dt>Configurações</dt><dd>${envVis.map(e => `<span title="${esc(e.ajuda || e.nome)}">${esc(e.rotulo)}</span>`).join(', ')} <span class="mu">(preenchidas na instalação)</span></dd>` : ''}
+                </dl>
+            </div>
+            <div class="modal-f" style="display:flex;justify-content:flex-end;gap:8px;">
+                <button class="btn" style="margin:0;" onclick="fecharDetalhesApp()">Fechar</button>
+                <button class="btn p" style="margin:0;" id="ad-instalar" onclick="fecharDetalhesApp();modalInstalar(${q(chave)})">${instalado ? 'Instalar outra cópia' : 'Instalar'}</button>
+            </div>
+        </div>`;
+    document.body.appendChild(bg);
+    $('#ad-instalar').focus();
+}
 
 // direcao: 1 = avancou (desliza da direita), -1 = voltou (desliza da esquerda)
 async function carregarLoja(direcao) {
@@ -1209,7 +1359,7 @@ async function carregarLoja(direcao) {
         const j = await api('/api/catalogo?' + new URLSearchParams({ q: LOJA.q, cat: LOJA.cat, bib: LOJA.bib, pag: LOJA.pag, por: LOJA.por }));
         if (aba !== 'loja' || !$('#lj-lista')) return;
         LOJA.bibs = Object.fromEntries(j.bibliotecas.map(b => [b.id, b.nome]));
-        LOJA.pag = j.pagina; LOJA.paginas = j.paginas;
+        LOJA.pag = j.pagina; LOJA.paginas = j.paginas; LOJA.itens = j.itens;
         $('#lj-bib').innerHTML = '<option value="">Todas as bibliotecas</option>' + j.bibliotecas.map(b => `<option value="${esc(b.id)}" ${b.id === LOJA.bib ? 'selected' : ''}>${esc(b.nome)} (${b.total})</option>`).join('');
         const cats = j.categorias.some(c => c.nome === LOJA.cat) || !LOJA.cat ? j.categorias : [{ nome: LOJA.cat, n: 0 }, ...j.categorias];
         $('#lj-cat').innerHTML = '<option value="">Todas as categorias</option>' + cats.map(c => `<option value="${esc(c.nome)}" ${c.nome === LOJA.cat ? 'selected' : ''}>${esc(c.nome)} (${c.n})</option>`).join('');
@@ -1242,7 +1392,7 @@ async function modalInstalar(chave) {
     modalConfirmar('Instalar ' + a.nome, `
         <div data-aviso-docker>${avisoDocker(DOCKER)}</div>
         <div class="mu" style="word-break:break-all;">Imagem: ${esc(a.imagem)}</div>
-        ${a.desc ? `<p class="mu">${esc(a.desc)}</p>` : ''}
+        ${a.desc ? `<p class="mu app-desc" title="A descrição completa fica nos detalhes do app">${esc(a.desc)}</p>` : ''}
         ${a.nota ? `<details class="nota"><summary>Notas do autor</summary><div class="mu">${esc(a.nota)}</div></details>` : ''}
         <label class="mu">Nome do container</label>
         <input id="in-nome" value="${esc(a.id)}" autocomplete="off">
@@ -1256,7 +1406,8 @@ async function modalInstalar(chave) {
             ${e.opcoes ? `<select class="in-env" data-n="${esc(e.nome)}">${e.opcoes.map(o => `<option value="${esc(o.valor)}" ${o.valor === e.valor ? 'selected' : ''}>${esc(o.texto || o.valor)}</option>`).join('')}</select>`
                 : `<input class="in-env" data-n="${esc(e.nome)}" value="${esc(e.valor)}" autocomplete="off">`}`).join('')}` : ''}
         ${a.volumes.length ? `<div class="sec">Dados <span class="mu">vazio = volume do Docker (recomendado); ou uma pasta do PC, ex.: D:\\Midia</span></div>
-            <div class="form-grid">${a.volumes.map((v, i) => `<label class="mu">${esc(v.container)}${v.somenteLeitura ? ' (leitura)' : ''}</label><input class="in-vol" data-i="${i}" placeholder="volume do Docker">`).join('')}</div>` : ''}
+            <div class="form-grid">${a.volumes.map((v, i) => `<label class="mu">${esc(v.container)}${v.somenteLeitura ? ' (leitura)' : ''}</label>
+                <div class="vol-campo"><input class="in-vol" data-i="${i}" placeholder="volume do Docker" autocomplete="off"><button type="button" class="btn" onclick="escolherPastaVolume(${i})" title="Escolher uma pasta do PC">📁 Selecionar</button></div>`).join('')}</div>` : ''}
         ${a.privilegiado ? '<label class="check aviso"><input id="in-priv" type="checkbox"> <span>Este app pede <b>modo privilegiado</b> (acesso total à máquina virtual do Docker). Entendo o risco.</span></label>' : ''}`,
         'Instalar', async () => {
             const portas = a.portas.map(p => p.host), env = {}, volumes = [];
@@ -1383,7 +1534,7 @@ function fecharSelectorApps() {
     if (m) m.remove();
 }
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.getElementById('confirm-modal')) return fecharConfirmar(); fecharBibliotecas(); fecharSelectorApps(); fecharModalLogs(); fecharLixeira(); fecharRecursos(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.getElementById('dest-modal')) return fecharDestino(); if (document.getElementById('confirm-modal')) return fecharConfirmar(); fecharBibliotecas(); fecharSelectorApps(); fecharModalLogs(); fecharLixeira(); fecharRecursos(); fecharDestino(); fecharDetalhesApp(); } });
 
 async function navegarApps(p) {
     try {
@@ -1543,7 +1694,7 @@ function encerrarProc(pid, nome) {
 // ---- modal de confirmação / formulário (substitui o confirm() do navegador) ----
 function fecharConfirmar() {
     const m = document.getElementById('confirm-modal');
-    if (m) m.remove();
+    if (m) { m.remove(); if (m.aoFechar) m.aoFechar(); }   // aoFechar: quem espera a resposta fica sabendo que foi cancelado
 }
 
 function modalConfirmar(titulo, corpo, rotulo, acao, classe = 'modal-sm') {
@@ -2022,7 +2173,6 @@ function modalLogs(titulo, carregar, aoVivo) {
 let AR = '';
 // junta pasta + nome com o separador que o proprio caminho usa (\\ no Windows, / nos outros)
 const sepd = d => d + (/[\\/]$/.test(d) ? '' : d.includes('\\') ? '\\' : '/');
-const post = (u, b) => api(u, { method: 'POST', body: JSON.stringify(b) }).then(() => V.arquivos(AR)).catch(e => e && alert(e.message));
 
 // ---- arquivos: tamanho legivel, envio com progresso (arrastar e soltar), .zip e pre-visualizacao ----
 const tamanho = b => b == null ? '' : b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : b < 1073741824 ? `${(b / 1048576).toFixed(1)} MB` : `${(b / 1073741824).toFixed(2)} GB`;
@@ -2148,27 +2298,398 @@ function baixar(f) {
     location.href = '/api/download?token=' + encodeURIComponent(T) + '&p=' + encodeURIComponent(f);
 }
 
+// ---- gerenciador: selecao, ordenacao, recortar/copiar/colar, mover para, arrastar para uma pasta ----
+let AR_RAIZ = '', AR_ITENS = [], AR_VIS = [], AR_ULTIMO = null;
+const AR_SEL = new Set();                              // caminhos marcados na pasta aberta
+const AR_VISTA = { q: '', ord: 'nome', inv: false };   // filtro e ordenacao da lista
+let AREA = null;                                       // "area de transferencia": { modo: 'mover' | 'copiar', itens, de }
+const nomeArq = f => f.split(/[\\/]/).filter(Boolean).pop() || f;
+const paiArq = f => f.slice(0, f.length - nomeArq(f).length);
+// compara caminhos do Windows: sem barra no fim e sem diferenca de maiusculas
+const normArq = f => f.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+const NOME_INVALIDO = /[\\/:*?"<>|]/;
+
+// caminho clicavel: so a partir da pasta liberada (acima dela o servidor recusa)
+function trilhaArq(caminho, raiz, fn, alvo) {
+    if (!caminho) return `<span class="atual">💽 Discos e pastas</span>`;
+    const base = raiz && normArq(caminho).startsWith(normArq(raiz)) ? raiz : caminho;
+    const sep = caminho.includes('\\') ? '\\' : '/';
+    const resto = caminho.slice(base.length).split(/[\\/]/).filter(Boolean);
+    const partes = [{ nome: base.replace(/[\\/]+$/, '') || base, p: base }];
+    resto.forEach((n, i) => partes.push({ nome: n, p: sepd(base) + resto.slice(0, i + 1).join(sep) }));
+    const solta = p => alvo ? ` ondragover="sobrePastaArq(event, ${q(p)})" ondragleave="this.classList.remove('alvo')" ondrop="soltarArq(event, ${q(p)})"` : '';
+    return `<a onclick="${fn}('')" title="Discos e pastas liberados">💽</a><span class="sep">›</span>`
+        + partes.map((x, i) => i === partes.length - 1 ? `<span class="atual"${solta(x.p)}>${esc(x.nome)}</span>` : `<a onclick="${fn}(${q(x.p)})"${solta(x.p)}>${esc(x.nome)}</a><span class="sep">›</span>`).join('');
+}
+
+function ordenarArq(k) {
+    AR_VISTA.inv = AR_VISTA.ord === k ? !AR_VISTA.inv : k !== 'nome';   // tamanho e data: maiores/mais novos primeiro
+    AR_VISTA.ord = k;
+    V.arquivos(AR);
+}
+
+const iconeArq = i => i.pasta ? '📁' : EXT_IMAGEM.test(i.nome) ? '🖼️' : EXT_TEXTO.test(i.nome) ? '📃' : '📄';
+const dataArq = t => t ? new Date(t).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '';
+
+function desenharArquivos() {
+    const el = $('#arq-lista'); if (!el) return;
+    const ed = pode('arquivos.editar'), ap = pode('arquivos.apagar');
+    const termo = AR_VISTA.q.trim().toLowerCase(), { ord, inv } = AR_VISTA;
+    const cmp = { nome: (a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true }), tam: (a, b) => a.tam - b.tam, mod: (a, b) => a.mod - b.mod }[ord];
+    AR_VIS = AR_ITENS.filter(i => !termo || i.nome.toLowerCase().includes(termo))
+        .sort((a, b) => b.pasta - a.pasta || (inv ? -1 : 1) * cmp(a, b) || a.nome.localeCompare(b.nome));   // pastas sempre primeiro
+    const cortados = AREA && AREA.modo === 'mover' ? new Set(AREA.itens) : null;
+    el.innerHTML = AR_VIS.map((i, n) => {
+        const pasta = i.pasta ? ` ondragover="sobrePastaArq(event, ${q(i.caminho)})" ondragleave="this.classList.remove('alvo')" ondrop="soltarArq(event, ${q(i.caminho)})"` : '';
+        const marcado = AR_SEL.has(i.caminho);
+        return `<div class="row arq-item${marcado ? ' sel' : ''}${cortados && cortados.has(i.caminho) ? ' cortado' : ''}" onclick="cliqueArq(event, ${n})" oncontextmenu="menuArq(event, ${n})"${ed ? ` draggable="true" ondragstart="arrastarArq(event, ${n})"` : ''}${pasta}>
+            <input type="checkbox" class="arq-check" ${marcado ? 'checked' : ''} onclick="event.stopPropagation();marcarArq(event, ${n})" aria-label="Selecionar ${esc(i.nome)}">
+            <span class="arq-nome" title="${esc(i.nome)}"><span class="arq-ico">${iconeArq(i)}</span>${esc(i.nome)}</span>
+            <span class="mu arq-tam">${i.pasta ? '' : tamanho(i.tam)}</span>
+            <span class="mu arq-data">${dataArq(i.mod)}</span>
+            <button class="arq-mais" title="Opções" aria-label="Opções de ${esc(i.nome)}" onclick="event.stopPropagation();menuArq(event, ${n})">⋯</button>
+        </div>`;
+    }).join('') || (AR_ITENS.length ? '<div class="arq-vazio mu">Nenhum item corresponde ao filtro.</div>'
+        : `<div class="arq-vazio"><div class="arq-vazio-ico">📂</div><b>Esta pasta está vazia</b>${ed ? '<div class="mu">Arraste arquivos para cá ou use ⬆ Enviar.</div>' : ''}</div>`);
+    // rodape, "selecionar tudo" e a barra de selecao
+    const pastas = AR_ITENS.filter(i => i.pasta).length, arqs = AR_ITENS.length - pastas, total = AR_ITENS.reduce((s, i) => s + (i.pasta ? 0 : i.tam), 0);
+    const n = $('#arq-n'); if (n) n.textContent = `${pastas} pasta${pastas === 1 ? '' : 's'} · ${arqs} arquivo${arqs === 1 ? '' : 's'} · ${tamanho(total) || '0 B'}${termo ? ` · ${AR_VIS.length} no filtro` : ''}`;
+    const todos = $('#arq-todos');
+    if (todos) { const m = AR_VIS.filter(i => AR_SEL.has(i.caminho)).length; todos.checked = !!m && m === AR_VIS.length; todos.indeterminate = !!m && m < AR_VIS.length; }
+    desenharBarrasArq();
+}
+
+// com algo marcado, a barra do topo vira a barra de selecao (as acoes sobre os itens marcados)
+function desenharBarrasArq() {
+    const arq = $('#arq'), el = $('#arq-sel'), area = $('#arq-area'); if (!arq || !el) return;
+    const ed = pode('arquivos.editar'), ap = pode('arquivos.apagar'), sel = AR_ITENS.filter(i => AR_SEL.has(i.caminho));
+    arq.classList.toggle('selecionando', sel.length > 0);
+    if (sel.length) {
+        const tam = sel.reduce((s, i) => s + (i.pasta ? 0 : i.tam), 0), um = sel.length === 1 ? sel[0] : null;
+        el.innerHTML = `<button class="btn arq-ic" onclick="selecionarTudoArq(false)" title="Limpar seleção (Esc)">✕</button>
+            <span class="arq-sel-n"><b>${sel.length} selecionado${sel.length === 1 ? '' : 's'}</b>${tam ? ` <span class="mu">· ${tamanho(tam)}</span>` : ''}</span>
+            <span class="arq-ferramentas">
+                ${um ? `<button class="btn" onclick="${um.pasta ? `baixarZip(${q(um.caminho)})` : `baixar(${q(um.caminho)})`}">⬇ Baixar</button>` : ''}
+                ${ed ? `<button class="btn" onclick="modalDestino('mover')">Mover para…</button><button class="btn" onclick="modalDestino('copiar')">Copiar para…</button>` : ''}
+                ${um && ed ? `<button class="btn" onclick="renomear(${q(um.caminho)})" title="F2">Renomear</button>` : ''}
+                ${ap ? '<button class="btn d" onclick="apagarSel()" title="Delete">🗑 Apagar</button>' : ''}
+            </span>`;
+    } else el.innerHTML = '';
+    // itens recortados/copiados (Ctrl+X / Ctrl+C) esperando o Colar
+    if (area) {
+        const n = AREA && ed ? AREA.itens.length : 0, mesma = n && AREA.modo === 'mover' && normArq(AREA.de) === normArq(AR);
+        area.innerHTML = n ? `<div class="arq-aviso"><span>📋 <b>${n} ${n === 1 ? 'item' : 'itens'}</b> ${AREA.modo === 'mover' ? 'recortado' : 'copiado'}${n === 1 ? '' : 's'} ${mesma ? '<span class="mu">· abra a pasta de destino para colar</span>' : `<span class="mu">de ${esc(nomeArq(AREA.de))}</span>`}</span>
+            ${mesma ? '' : '<button class="btn p" onclick="colarArq()" title="Ctrl+V">Colar aqui</button>'}<button class="btn arq-ic" onclick="AREA=null;desenharArquivos()" title="Cancelar">✕</button></div>` : '';
+    }
+}
+
+// clique: abre o item; com Ctrl/Shift, ou se ja tem algo marcado, marca/desmarca
+function cliqueArq(e, n) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || AR_SEL.size) return marcarArq(e, n);
+    abrirItemArq(n);
+}
+// marca/desmarca; Shift marca o intervalo desde o ultimo marcado
+function marcarArq(e, n) {
+    const f = AR_VIS[n] && AR_VIS[n].caminho; if (!f) return;
+    const ult = AR_VIS.findIndex(i => i.caminho === AR_ULTIMO);
+    if (e.shiftKey && ult >= 0) AR_VIS.slice(Math.min(ult, n), Math.max(ult, n) + 1).forEach(i => AR_SEL.add(i.caminho));
+    else if (AR_SEL.has(f)) AR_SEL.delete(f); else AR_SEL.add(f);
+    AR_ULTIMO = f;
+    desenharArquivos();
+}
+function selecionarTudoArq(marcar) {
+    if (marcar) AR_VIS.forEach(i => AR_SEL.add(i.caminho)); else AR_SEL.clear();
+    desenharArquivos();
+}
+function abrirItemArq(n) {
+    const i = AR_VIS[n]; if (!i) return;
+    i.pasta ? V.arquivos(i.caminho) : abrirArquivo(i.caminho);
+}
+
+// ---- menu do botao direito (e do botao ⋯) ----
+function fecharMenuArq() { const m = document.getElementById('arq-menu'); if (m) m.remove(); }
+// itens sobre os quais o menu age: o item clicado, ou toda a selecao se ele estiver marcado
+let MENU_ALVO = [];
+function menuArq(e, n) {
+    const botao = e.target.closest('.arq-mais, .arq-menu-btn');
+    if (n === null && !botao && e.target.closest('input, textarea, select, button, .btn, .arq-item')) return;   // campos e botoes: menu normal do navegador
+    e.preventDefault(); e.stopPropagation();
+    fecharMenuArq();
+    const r = botao ? botao.getBoundingClientRect() : null;
+    const ed = pode('arquivos.editar'), ap = pode('arquivos.apagar'), i = n === null ? null : AR_VIS[n];
+    const op = [];   // [rotulo, acao, classe, atalho] ou '-'
+    if (i) {
+        MENU_ALVO = AR_SEL.has(i.caminho) ? [...AR_SEL] : [i.caminho];
+        const varios = MENU_ALVO.length > 1;
+        if (!varios) {
+            op.push([i.pasta ? 'Abrir' : 'Abrir / pré-visualizar', `abrirItemArq(${n})`]);
+            op.push(['Baixar' + (i.pasta ? ' (.zip)' : ''), i.pasta ? `baixarZip(${q(i.caminho)})` : `baixar(${q(i.caminho)})`]);
+            if (ed && !i.pasta && (EXT_TEXTO.test(i.nome) || !/\.[a-z0-9]{1,6}$/i.test(i.nome))) op.push(['Editar texto', `editar(${q(i.caminho)})`]);
+            if (ed) op.push(['Renomear', `renomear(${q(i.caminho)})`, '', 'F2']);
+            op.push('-');
+        }
+        if (ed) op.push(['Mover para…', "modalDestino('mover', MENU_ALVO)"], ['Copiar para…', "modalDestino('copiar', MENU_ALVO)"],
+            ['Recortar', "areaArq('mover', MENU_ALVO)", '', 'Ctrl+X'], ['Copiar', "areaArq('copiar', MENU_ALVO)", '', 'Ctrl+C'], '-');
+        if (ap) op.push([`Apagar${varios ? ` ${MENU_ALVO.length} itens` : ''}`, 'apagarSel(MENU_ALVO)', 'd', 'Del']);
+    } else {   // fundo da lista ou botao ⋯ da barra: acoes da pasta aberta
+        if (AREA && ed) op.push([`Colar ${AREA.itens.length} ${AREA.itens.length === 1 ? 'item' : 'itens'} aqui`, 'colarArq()', '', 'Ctrl+V'], '-');
+        if (ed) op.push(['Nova pasta', 'novaPasta()'], ['Enviar arquivos', "$('#arq input[type=file]').click()"], '-');
+        op.push(['Selecionar tudo', 'selecionarTudoArq(true)', '', 'Ctrl+A'], ['Baixar esta pasta (.zip)', 'baixarZip(AR)']);
+        if (ap) op.push(['Abrir a lixeira', 'modalLixeira()']);
+        op.push(['Atualizar', 'V.arquivos(AR)']);
+    }
+    while (op[0] === '-') op.shift();
+    while (op[op.length - 1] === '-') op.pop();
+    if (!op.length) return;
+    const m = document.createElement('div');
+    m.id = 'arq-menu'; m.className = 'menu-ctx'; m.setAttribute('role', 'menu');
+    m.innerHTML = op.map(o => o === '-' ? '<hr>' : `<button role="menuitem" class="${o[2] || ''}" onclick="fecharMenuArq();${o[1]}"><span>${esc(o[0])}</span>${o[3] ? `<kbd>${o[3]}</kbd>` : ''}</button>`).join('');
+    document.body.appendChild(m);
+    // abre no cursor (ou embaixo do botao ⋯) sem sair da tela
+    const x = r ? r.right - m.offsetWidth : e.clientX, y = r ? r.bottom + 2 : e.clientY;
+    m.style.left = Math.max(4, Math.min(x, innerWidth - m.offsetWidth - 4)) + 'px';
+    m.style.top = Math.max(4, Math.min(y, innerHeight - m.offsetHeight - 4)) + 'px';
+    m.querySelector('button').focus();
+}
+document.addEventListener('mousedown', e => { if (!e.target.closest('#arq-menu')) fecharMenuArq(); });
+window.addEventListener('scroll', fecharMenuArq, true);
+window.addEventListener('blur', fecharMenuArq);
+
+// atalhos de teclado na pasta aberta (fora de campos de texto e sem janela aberta)
+document.addEventListener('keydown', e => {
+    if (aba !== 'arquivos' || !$('#arq-lista') || document.querySelector('.modal-bg')) return;
+    const menu = document.getElementById('arq-menu');
+    if (menu) {   // setas navegam no menu aberto
+        const bs = [...menu.querySelectorAll('button')], i = bs.indexOf(document.activeElement);
+        if (e.key === 'Escape') fecharMenuArq();
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); bs[(i + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length].focus(); }
+        return;
+    }
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test((e.target || {}).tagName || '')) return;
+    const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), ed = pode('arquivos.editar');
+    if (ctrl && ['c', 'x'].includes(k) && String(window.getSelection())) return;   // texto selecionado na pagina: copia normal
+    if (ctrl && k === 'a') selecionarTudoArq(true);
+    else if (ctrl && k === 'x' && ed && AR_SEL.size) areaArq('mover');
+    else if (ctrl && k === 'c' && ed && AR_SEL.size) areaArq('copiar');
+    else if (ctrl && k === 'v' && ed && AREA) colarArq();
+    else if (e.key === 'Delete' && pode('arquivos.apagar') && AR_SEL.size) apagarSel();
+    else if (e.key === 'F2' && ed && AR_SEL.size === 1) renomear([...AR_SEL][0]);
+    else if (e.key === 'Escape' && AR_SEL.size) selecionarTudoArq(false);
+    else if (e.key === 'Enter' && AR_SEL.size === 1) { const n = AR_VIS.findIndex(i => AR_SEL.has(i.caminho)); if (n >= 0) abrirItemArq(n); }
+    else if (e.key === 'Backspace' && !ctrl) { const voltar = $('#arq .arq-normal .arq-ic'); if (voltar) voltar.click(); }
+    else return;
+    e.preventDefault();
+});
+
+// ---- recortar / copiar / colar ----
+function areaArq(modo, itens = [...AR_SEL]) {
+    itens = [...itens]; if (!itens.length) return;
+    AREA = { modo, itens, de: AR };
+    AR_SEL.clear();
+    desenharArquivos();
+}
+async function colarArq() {
+    if (!AREA || !AR) return;
+    const { modo, itens } = AREA;
+    if (await transferirArq(modo, itens, AR) && modo === 'mover') AREA = null;   // copiar: da para colar de novo em outra pasta
+    desenharArquivos();
+}
+
+// pergunta o que fazer com nomes repetidos; null = cancelou
+const perguntarConflito = (lista, modo) => new Promise(ok => {
+    modalConfirmar('Itens com o mesmo nome', `
+        <p>${lista.length === 1 ? 'Já existe um item' : `Já existem ${lista.length} itens`} com o mesmo nome no destino:</p>
+        <ul class="mu lista-curta">${lista.slice(0, 8).map(f => `<li>${esc(nomeArq(f))}</li>`).join('')}${lista.length > 8 ? `<li>e mais ${lista.length - 8}…</li>` : ''}</ul>
+        <label class="check"><input type="radio" name="cf-conf" value="renomear" checked> <span>Manter os dois: ${modo === 'mover' ? 'o item movido' : 'a cópia'} ganha um nome como <b>nome (2)</b></span></label>
+        <label class="check"><input type="radio" name="cf-conf" value="pular"> <span>Pular esses itens</span></label>`,
+        'Continuar', async () => ok(document.querySelector('#confirm-modal input[name=cf-conf]:checked').value));
+    document.getElementById('confirm-modal').aoFechar = () => ok(null);
+});
+
+// move/copia uma lista de caminhos para a pasta destino, um de cada vez, com progresso; true = tudo certo
+let TRANSFERINDO = false;
+async function transferirArq(modo, itens, destino) {
+    if (TRANSFERINDO) { alert('Espere terminar a operação em andamento.'); return false; }
+    const mesmaPasta = f => normArq(paiArq(f)) === normArq(destino);
+    const dentro = itens.filter(f => normArq(destino) === normArq(f) || normArq(destino).startsWith(normArq(f) + '\\'));
+    if (dentro.length) alert(`Não dá para colocar uma pasta dentro dela mesma: ${dentro.map(nomeArq).join(', ')}`);
+    // mover para onde ja esta nao faz nada; copiar para a mesma pasta cria "nome (2)"
+    const lista = itens.filter(f => !dentro.includes(f) && !(modo === 'mover' && mesmaPasta(f)));
+    if (!lista.length) return !dentro.length;
+    let existentes;
+    try { existentes = new Set((await api('/api/arquivos?p=' + encodeURIComponent(destino))).itens.map(i => i.nome.toLowerCase())); }
+    catch (e) { if (e) alert(e.message); return false; }
+    const conflitos = lista.filter(f => !mesmaPasta(f) && existentes.has(nomeArq(f).toLowerCase()));
+    const escolha = conflitos.length ? await perguntarConflito(conflitos, modo) : 'renomear';
+    if (!escolha) return false;
+    const fazer = escolha === 'pular' ? lista.filter(f => !conflitos.includes(f)) : lista;
+    const falhas = [], verbo = modo === 'mover' ? 'Movendo' : 'Copiando';
+    TRANSFERINDO = true;
+    try {
+        for (const [n, f] of fazer.entries()) {
+            progressoArq(`${verbo} ${fazer.length > 1 ? `${n + 1} de ${fazer.length}: ` : ''}${nomeArq(f)}`, destino);
+            try { await api('/api/arquivos/' + modo, { method: 'POST', body: JSON.stringify({ de: f, para: sepd(destino) + nomeArq(f), conflito: escolha === 'renomear' ? 'renomear' : undefined }) }); }
+            catch (e) { if (e === 0) return false; falhas.push(`${nomeArq(f)}: ${e.message}`); }
+        }
+    } finally { TRANSFERINDO = false; progressoArq(null); }
+    if (aba === 'arquivos' && AR) await V.arquivos(AR).catch(() => { });
+    if (falhas.length) alert(`${falhas.length} de ${fazer.length} não ${falhas.length === 1 ? 'pôde' : 'puderam'} ser ${modo === 'mover' ? 'movido(s)' : 'copiado(s)'}:\n\n${falhas.join('\n')}`);
+    return !falhas.length && !dentro.length;
+}
+// aviso fixo no canto: continua visivel se a pessoa trocar de pasta durante a operacao
+function progressoArq(texto, destino) {
+    let el = document.getElementById('arq-progresso');
+    if (!texto) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement('div'); el.id = 'arq-progresso'; el.className = 'toast-arq'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+    el.innerHTML = `<div class="linha1"><b>${esc(texto)}</b></div><div class="mu linha1">para ${esc(destino)}</div><div class="bar carregando"><i></i></div>`;
+}
+
+// ---- arrastar itens da lista para uma pasta (da lista ou do caminho no topo) ----
+let ARQ_ARRASTO = null;
+function arrastarArq(e, n) {
+    const i = AR_VIS[n]; if (!i) return;
+    ARQ_ARRASTO = AR_SEL.has(i.caminho) ? [...AR_SEL] : [i.caminho];   // arrastou um marcado: leva toda a selecao
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData('application/x-nervos', String(ARQ_ARRASTO.length));
+}
+function sobrePastaArq(e, destino) {
+    if (!ARQ_ARRASTO || ARQ_ARRASTO.some(f => normArq(destino) === normArq(f) || normArq(destino).startsWith(normArq(f) + '\\'))) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move';
+    e.currentTarget.classList.add('alvo');
+}
+async function soltarArq(e, destino) {
+    e.preventDefault(); e.stopPropagation();
+    e.currentTarget.classList.remove('alvo');
+    const itens = ARQ_ARRASTO; ARQ_ARRASTO = null;
+    if (!itens) return;
+    if (await transferirArq(e.ctrlKey ? 'copiar' : 'mover', itens, destino)) { itens.forEach(f => AR_SEL.delete(f)); desenharArquivos(); }
+}
+document.addEventListener('dragend', () => { ARQ_ARRASTO = null; document.querySelectorAll('.alvo').forEach(x => x.classList.remove('alvo')); });
+
+// ---- seletor de pasta: "Mover para..." / "Copiar para..." e a pasta de um volume na Loja ----
+// o = { titulo, rotulo, url (lista as pastas), inicio, bloqueadas: [caminhos que nao da para abrir], novaPasta, aoEscolher(pasta) }
+let DESTINO = null;
+function fecharDestino() { const m = document.getElementById('dest-modal'); if (m) m.remove(); DESTINO = null; }
+function modalPastas(o) {
+    fecharDestino();
+    DESTINO = { ...o, pasta: '', bloqueadas: new Set((o.bloqueadas || []).map(normArq)) };
+    const bg = document.createElement('div');
+    bg.id = 'dest-modal';
+    bg.className = 'modal-bg';
+    bg.addEventListener('mousedown', e => { if (e.target === bg) fecharDestino(); });
+    bg.innerHTML = `
+        <div class="modal modal-md" role="dialog" aria-modal="true">
+            <div class="modal-h"><h3>${esc(o.titulo)}</h3><button class="btn" style="margin:0;" onclick="fecharDestino()" title="Fechar">✕</button></div>
+            <div class="modal-b"><div class="trilha" role="navigation" aria-label="Caminho" id="dest-trilha"></div><div class="dest-lista" id="dest-lista"><div class="mu" style="padding:8px;">Carregando...</div></div><div id="dest-erro" class="erro-txt" style="min-height:20px;margin-top:6px;"></div></div>
+            <div class="modal-f dest-rodape">
+                ${o.novaPasta ? '<button class="btn" style="margin:0;" id="dest-nova" onclick="novaPastaDestino()">📁 Nova pasta</button>' : ''}
+                <span class="mu linha1" id="dest-atual"></span>
+                <span style="display:flex;gap:8px;"><button class="btn" style="margin:0;" onclick="fecharDestino()">Cancelar</button><button class="btn p" style="margin:0;" id="dest-ok" onclick="confirmarDestino()" disabled>${esc(o.rotulo)}</button></span>
+            </div>
+        </div>`;
+    document.body.appendChild(bg);
+    navegarDestino(o.inicio || '', true);
+}
+async function navegarDestino(p, primeira) {
+    if (!DESTINO) return;
+    try {
+        const j = await api(DESTINO.url + '?p=' + encodeURIComponent(p || ''));
+        if (!DESTINO) return;
+        DESTINO.pasta = j.caminho;
+        const pastas = j.itens.filter(i => i.pasta);
+        const tr = $('#dest-trilha'); tr.innerHTML = trilhaArq(j.caminho, j.raiz || '', 'navegarDestino', false); tr.scrollLeft = tr.scrollWidth;
+        $('#dest-lista').innerHTML = (j.caminho ? `<div class="row"><a onclick="navegarDestino(${q(j.pai)})">← Voltar</a></div>` : '')
+            + (pastas.map(i => DESTINO.bloqueadas.has(normArq(i.caminho))   // ex.: nao da para entrar numa pasta que esta sendo movida
+                ? `<div class="row off"><span>📁 ${esc(i.nome)} <span class="mu">(selecionada)</span></span></div>`
+                : `<div class="row"><a onclick="navegarDestino(${q(i.caminho)})">${i.disco ? '💽' : '📁'} ${esc(i.nome)}</a></div>`).join('')
+                || `<div class="mu" style="padding:8px 6px;">${j.caminho ? 'Nenhuma subpasta.' : 'Nenhum disco ou pasta liberado.'}</div>`);
+        const usar = !!j.caminho && j.podeUsar !== false;   // podeUsar = false: contem a pasta do NervOS
+        const ok = $('#dest-ok'); if (ok) { ok.disabled = !usar; ok.title = !j.caminho ? 'Escolha um disco ou pasta' : usar ? j.caminho : 'Esta pasta contém a pasta do NervOS e não pode ser usada'; }
+        const nova = $('#dest-nova'); if (nova) nova.disabled = !j.caminho;
+        $('#dest-atual').textContent = j.caminho ? (usar ? j.caminho : 'Esta pasta contém a do NervOS: escolha uma subpasta') : '';
+        $('#dest-atual').title = j.caminho;
+        $('#dest-erro').textContent = '';
+    } catch (e) {
+        if (primeira && p) return navegarDestino('');   // pasta inicial nao existe mais (ou nao e liberada): comeca pelos discos
+        if (e && $('#dest-erro')) $('#dest-erro').textContent = e.message;
+    }
+}
+async function novaPastaDestino() {
+    if (!DESTINO || !DESTINO.pasta) return;
+    const n = (prompt('Nome da nova pasta') || '').trim(); if (!n) return;
+    try {
+        if (NOME_INVALIDO.test(n)) throw new Error('O nome não pode ter \\ / : * ? " < > |');
+        const p = sepd(DESTINO.pasta) + n;
+        await api('/api/arquivos/pasta', { method: 'POST', body: JSON.stringify({ p }) });
+        navegarDestino(p);
+    } catch (e) { if (e) $('#dest-erro').textContent = e.message; }
+}
+function confirmarDestino() {
+    if (!DESTINO || !DESTINO.pasta) return;
+    const { pasta, aoEscolher } = DESTINO;
+    fecharDestino();
+    aoEscolher(pasta);
+}
+function modalDestino(modo, itens = [...AR_SEL]) {
+    itens = [...itens]; if (!itens.length) return;
+    const n = itens.length === 1 ? `"${nomeArq(itens[0])}"` : `${itens.length} itens`;
+    modalPastas({
+        titulo: `${modo === 'mover' ? 'Mover' : 'Copiar'} ${n} para…`, rotulo: modo === 'mover' ? 'Mover aqui' : 'Copiar aqui',
+        url: '/api/arquivos', inicio: AR, bloqueadas: itens, novaPasta: pode('arquivos.editar'),
+        aoEscolher: async pasta => { if (await transferirArq(modo, itens, pasta)) { itens.forEach(f => AR_SEL.delete(f)); desenharArquivos(); } }
+    });
+}
+// Loja: escolhe a pasta do PC que vai guardar os dados de um volume do app
+function escolherPastaVolume(i) {
+    const campo = document.querySelector(`#confirm-modal .in-vol[data-i="${i}"]`); if (!campo) return;
+    modalPastas({
+        titulo: 'Pasta do PC para os dados', rotulo: 'Usar esta pasta', url: '/api/loja/pastas',
+        inicio: campo.value.trim(), novaPasta: pode('arquivos.editar'),
+        aoEscolher: pasta => { campo.value = pasta; campo.focus(); }
+    });
+}
+
 function novaPasta() {
-    const n = prompt('Nome da nova pasta');
-    if (n) post('/api/arquivos/pasta', { p: sepd(AR) + n });
+    modalConfirmar('Nova pasta', `<label class="mu">Nome da pasta</label><input id="np-nome" autocomplete="off">`, 'Criar', async () => {
+        const n = $('#np-nome').value.trim();
+        if (!n) throw new Error('Informe o nome');
+        if (NOME_INVALIDO.test(n)) throw new Error('O nome não pode ter \\ / : * ? " < > |');
+        await api('/api/arquivos/pasta', { method: 'POST', body: JSON.stringify({ p: sepd(AR) + n }) });
+        await V.arquivos(AR);
+    });
 }
 
 function renomear(f) {
-    const n = prompt('Novo nome (ou caminho completo, para mover):', f.split('\\').pop());
-    if (n) post('/api/arquivos/mover', { de: f, para: n });
+    const atual = nomeArq(f);
+    modalConfirmar('Renomear', `<div class="mu" style="word-break:break-all;">${esc(f)}</div><label class="mu">Novo nome</label><input id="rn-nome" value="${esc(atual)}" autocomplete="off">`, 'Renomear', async () => {
+        const n = $('#rn-nome').value.trim();
+        if (!n || n === atual) return;
+        if (NOME_INVALIDO.test(n)) throw new Error('O nome não pode ter \\ / : * ? " < > |');
+        await api('/api/arquivos/mover', { method: 'POST', body: JSON.stringify({ de: f, para: sepd(paiArq(f)) + n }) });
+        if (AR_SEL.delete(f)) AR_SEL.add(sepd(paiArq(f)) + n);   // continua selecionado com o nome novo
+        await V.arquivos(AR);
+    });
+    // como no Explorer: ja vem selecionado o nome sem a extensao
+    const i = $('#rn-nome'), ponto = atual.lastIndexOf('.');
+    if (i) i.setSelectionRange(0, ponto > 0 ? ponto : atual.length);
 }
 
-function copiar(f) {
-    const n = prompt('Nome da cópia (ou caminho completo):', f.split('\\').pop() + ' - cópia');
-    if (n) post('/api/arquivos/copiar', { de: f, para: n });
-}
-
-function apagar(f) {
-    modalConfirmar('Apagar', `<p>Apagar <b>${esc(f)}</b>?</p>
+function apagarSel(lista = [...AR_SEL]) {
+    if (!lista.length) return;
+    const um = lista.length === 1;
+    modalConfirmar('Apagar', `<p>Apagar ${um ? `<b>${esc(lista[0])}</b>` : `<b>${lista.length} itens</b>`}?</p>
+        ${um ? '' : `<ul class="mu lista-curta">${lista.slice(0, 8).map(f => `<li>${esc(nomeArq(f))}</li>`).join('')}${lista.length > 8 ? `<li>e mais ${lista.length - 8}…</li>` : ''}</ul>`}
         <p class="mu">Vai para a <b>Lixeira</b> (botão 🗑 Lixeira desta aba), de onde dá para restaurar. Pastas vão com tudo o que tem dentro.</p>
         <label class="check aviso"><input id="ap-def" type="checkbox"> <span>Apagar definitivamente (não passa pela lixeira e não tem como desfazer)</span></label>`, 'Apagar', async () => {
-        await api('/api/arquivos?p=' + encodeURIComponent(f) + ($('#ap-def').checked ? '&definitivo=1' : ''), { method: 'DELETE' });
-        V.arquivos(AR);
+        const def = $('#ap-def').checked, falhas = [], apagados = new Set();
+        for (const f of lista) {
+            try { await api('/api/arquivos?p=' + encodeURIComponent(f) + (def ? '&definitivo=1' : ''), { method: 'DELETE' }); AR_SEL.delete(f); apagados.add(f); }
+            catch (e) { if (e === 0) throw e; falhas.push(`${nomeArq(f)}: ${e.message}`); }
+        }
+        if (AREA) { AREA.itens = AREA.itens.filter(f => !apagados.has(f)); if (!AREA.itens.length) AREA = null; }   // apagados saem da area de transferencia
+        await V.arquivos(AR);
+        if (falhas.length) alert(`${falhas.length} de ${lista.length} não ${falhas.length === 1 ? 'pôde' : 'puderam'} ser apagado(s):\n\n${falhas.join('\n')}`);
     });
 }
 

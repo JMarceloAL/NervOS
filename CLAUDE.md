@@ -58,7 +58,8 @@ A documentação de uso para o usuário final está em `NervOSWIN/LEIAME.md`. Ao
   (inclui backup/restauração da configuração), `tarefas`, `atalhos` (aba Meus apps)).
 - Demais módulos: `apps.js` (inicia/para Projetos, reinício automático, avisa mudanças e logs), `docker.js` (conexão
   e status do Docker Desktop, `traduzirErro`, `dockerPath`), `estados.js` (estado ligado/desligado lembrado dos
-  containers), `atualizacoes.js`, `loja.js` + `catalogo.js`, `historico.js`, `tarefas.js` (inclui tipos backup e
+  containers), `atualizacoes.js` (atualizar e o `montarConfig`/`trocar` que recriam um container mantendo tudo, com
+  `comTrava`), `edicao.js` (editar portas/variáveis/pastas de um container: recria via `atualizacoes`), `loja.js` + `catalogo.js`, `historico.js`, `tarefas.js` (inclui tipos backup e
   windows), `backup.js`, `lixeira.js`, `atividades.js`, `discos.js`, `sistema.js` (reiniciar/desligar/iniciar com o
   Windows, `aoSalvar`, reiniciar/desligar o Windows).
 - Tempo real: `eventos.js` (SSE em `/api/eventos` e logs ao vivo; os avisos não levam dados, o painel busca nas

@@ -50,7 +50,7 @@ const doTemplate = (t, bib) => {
   if (!id) return null;
   return {
     chave: `${bib}/${id}`, id, nome, biblioteca: bib,
-    desc: texto(t.description), nota: texto(t.note, 1500), logo: httpUrl(t.logo),
+    desc: texto(t.description, 4000), nota: texto(t.note, 4000), logo: httpUrl(t.logo),   // completas: o card corta, o modal de detalhes mostra tudo
     categorias: [...new Set((Array.isArray(t.categories) ? t.categories : []).map(c => texto(c, 30)).filter(Boolean))],
     imagem: String(t.image).trim(),
     portas: (Array.isArray(t.ports) ? t.ports : []).map(lerPorta).filter(Boolean),
@@ -71,7 +71,7 @@ const doTemplate = (t, bib) => {
 
 // catalogo.js usa um formato mais curto; converte para o mesmo formato
 const doCatalogoProprio = a => ({
-  chave: a.id, id: a.id, nome: a.nome, biblioteca: PROPRIA, desc: a.desc || '', nota: '', logo: a.logo || '', categorias: a.categorias || [],
+  chave: a.id, id: a.id, nome: a.nome, biblioteca: PROPRIA, desc: a.desc || '', sobre: a.sobre || '', nota: '', logo: a.logo || '', categorias: a.categorias || [],
   imagem: a.imagem,
   portas: [
     ...Object.entries(a.portas || {}).map(([c, h]) => ({ container: Number(c), host: Number(h), proto: 'tcp' })),

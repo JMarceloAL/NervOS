@@ -109,8 +109,7 @@ const parar = nome => {
 
 const reiniciar = (nome, cfg) => { parar(nome); quedas.delete(nome); return iniciar(nome, cfg); };
 const pararTodos = () => { for (const nome of [...runs.keys()]) parar(nome); };
-const logs = nome => (runs.get(nome)?.logs || []).join('');
-// processos principais dos apps rodando (para medir CPU e memoria nos graficos)
+const logs = nome => (runs.get(nome)?.logs || []).join('');// processos principais dos apps rodando (para medir CPU e memoria nos graficos)
 const pids = () => [...runs].filter(([n]) => rodando(n)).map(([nome, r]) => ({ nome, pid: r.proc.pid })).filter(x => x.pid);
 
 const aoMudar = fn => avisos.on('mudou', fn);
