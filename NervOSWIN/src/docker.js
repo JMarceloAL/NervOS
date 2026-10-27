@@ -85,7 +85,9 @@ const traduzirErro = e => {
 
 // C:\pasta -> caminho que o Docker Desktop entende para montar pastas do Windows
 const dockerPath = p => p.replace(/^([A-Za-z]):[\\/]/, (m, d) => `/run/desktop/mnt/host/${d.toLowerCase()}/`).replace(/\\/g, '/');
+// o caminho inverso: /run/desktop/mnt/host/d/Filmes (como o Docker Desktop guarda) -> D:\Filmes
+const pastaWindows = p => { const m = /^\/(?:run\/desktop\/mnt\/host|host_mnt)\/([a-z])(\/.*)?$/i.exec(p); return m ? `${m[1].toUpperCase()}:${(m[2] || '/').replace(/\//g, '\\')}` : p; };
 
 status().catch(() => { });   // ja sabe a situacao do Docker quando o painel abrir
 
-module.exports = { docker, puxarImagem, traduzirErro, dockerPath, status, abrir };
+module.exports = { docker, puxarImagem, traduzirErro, dockerPath, pastaWindows, status, abrir };

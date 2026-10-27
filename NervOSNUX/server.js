@@ -28,6 +28,15 @@ function iniciar() {
     res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'no-referrer' });
     next();
   });
+  // Suporte a acesso transparente sob /nervos ou direto
+  app.use((req, res, next) => {
+    if (req.url.startsWith('/nervos/')) {
+      req.url = req.url.slice(7) || '/';
+    } else if (req.url === '/nervos') {
+      return res.redirect(301, '/nervos/');
+    }
+    next();
+  });
   // o upload chega como stream bruto; a restauracao da configuracao tem leitor proprio (maior, so depois do login);
   // o resto da API e JSON
   app.use(express.json({ limit: '5mb', type: r => !r.url.startsWith('/api/upload') && !r.url.startsWith('/api/sistema/configuracao') && /json/.test(r.headers['content-type'] || '') }));
@@ -48,6 +57,7 @@ function iniciar() {
   app.use('/api', require('./src/rotas/tarefas'));
   app.use('/api', require('./src/rotas/recursos'));
   app.use('/api', require('./src/rotas/atalhos'));
+  app.use('/api', require('./src/rotas/proxy'));
   app.use('/api', (req, res) => res.status(404).json({ erro: 'Rota não encontrada' }));
   // JSON invalido no corpo e outros erros que escaparam das rotas
   app.use((e, req, res, next) => {

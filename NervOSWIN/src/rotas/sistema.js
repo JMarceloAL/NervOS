@@ -26,6 +26,15 @@ router.post('/sistema/reiniciar', exigir('sistema.gerenciar'), (req, res) => {
   setTimeout(() => sistema.reiniciar(), 300);   // responde antes de sair
 });
 
+// para o NervOS de vez: o painel sai do ar e so volta abrindo o iniciar.bat no servidor
+router.post('/sistema/parar', exigir('sistema.gerenciar'), rota((req, res) => {
+  if (sistema.modo() === 'pm2') throw erro(400, 'O NervOS está rodando pelo pm2, que abre ele de novo sozinho. Use "pm2 stop" no servidor.');
+  console.log(`[NervOS] parada pedida por ${req.user.usuario}`);
+  atividades.registrar(req.user.usuario, 'sistema', 'parou o NervOS');
+  res.json({ ok: true });
+  setTimeout(() => sistema.parar(), 300);   // responde antes de sair
+}));
+
 router.post('/sistema/inicializacao', exigir('sistema.gerenciar'), rota((req, res) => {
   const r = sistema.definirInicioComWindows(!!req.body.ligar);
   req.atividade('sistema', `${r ? 'ativou' : 'desativou'} iniciar o NervOS com o Windows`);

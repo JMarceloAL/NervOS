@@ -9,7 +9,7 @@ const atividades = require('./atividades');
 
 const ROTA = /^\/api\/containers\/([a-zA-Z0-9_.-]+)\/terminal$/;
 const ROTA_SISTEMA = '/api/sistema/terminal';
-const MAX_POR_USUARIO = 4;
+const MAX_POR_USUARIO = 8;
 const abertos = new Map();   // usuario -> quantos terminais
 // usa bash se a imagem tiver; senao sh (imagens minimas como alpine)
 const SHELL = ['/bin/sh', '-c', 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'];

@@ -60,20 +60,24 @@ const abrir = async () => {
   throw Object.assign(new Error(s.instalado ? 'No Linux o NervOS não inicia o Docker sozinho. Por favor, inicie o daemon do Docker no servidor.' : 'Docker não está instalado neste computador'), { status: 400 });
 };
 
-// mensagem amigavel quando o Docker nao responde: diz se falta instalar ou so abrir
-const ehErroConexao = e => /ENOENT|ECONNREFUSED|ECONNRESET|docker_engine|pipe|socket hang up|tempo esgotado/i.test(e && e.message || '');
+// mensagem amigavel quando o Docker nao responde: diz se falta instalar, permissao ou so abrir
+const ehErroConexao = e => /ENOENT|ECONNREFUSED|ECONNRESET|EACCES|docker_engine|pipe|socket hang up|tempo esgotado/i.test(e && e.message || '');
 const traduzirErro = e => {
   if (!ehErroConexao(e)) return e;
+  if (/EACCES/i.test(e && e.message || '')) {
+    return Object.assign(new Error('Sem permissão para acessar o Docker (/var/run/docker.sock). Adicione seu usuário ao grupo docker: sudo usermod -aG docker $USER && newgrp docker'), { status: 500, extra: { docker: 'permissao' } });
+  }
   status(true).catch(() => { });   // atualiza o status para a proxima vez
   const ausente = ultimo && !ultimo.instalado;
   return Object.assign(new Error(ausente ? 'Docker não está instalado neste computador' : ultimo && ultimo.abrindo
-    ? 'O Docker está abrindo. Aguarde alguns segundos.' : 'Docker não está rodando. Abra o Docker para continuar.'),
+    ? 'O Docker está abrindo. Aguarde alguns segundos.' : 'Docker não está rodando. Inicie o serviço do Docker no servidor.'),
   { status: 503, extra: { docker: ausente ? 'ausente' : 'parado' } });
 };
 
 // No Linux, o path local é mapeado diretamente para o Docker
 const dockerPath = p => p;
+const pastaWindows = p => p;
 
 status().catch(() => { });   // ja sabe a situacao do Docker quando o painel abrir
 
-module.exports = { docker, puxarImagem, traduzirErro, dockerPath, status, abrir };
+module.exports = { docker, puxarImagem, traduzirErro, dockerPath, pastaWindows, status, abrir };

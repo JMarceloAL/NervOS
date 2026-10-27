@@ -5,6 +5,7 @@ const config = require('./config');
 
 const INICIADO_EM = new Date().toISOString();
 const CODIGO_REINICIAR = 75;   // o iniciar.bat abre o NervOS de novo quando ele sai com este codigo
+const CODIGO_PARAR = 76;       // parado pelo painel: o iniciar.bat fecha a janela sem o "pause"
 const limpezas = [], salvamentos = [];
 const aoDesligar = fn => limpezas.push(fn);
 // gravar dados (sessoes, atividades, graficos): roda ao desligar e tambem antes de reiniciar o Windows
@@ -39,6 +40,9 @@ const reiniciar = () => {
   }
   sair(modo() === 'iniciar.bat' ? CODIGO_REINICIAR : 0, 'reiniciando');   // pm2 reabre sozinho
 };
+
+// encerra de vez; no pm2 nao adianta sair (ele reabre), tem que ser "pm2 stop" no servidor
+const parar = () => sair(modo() === 'iniciar.bat' ? CODIGO_PARAR : 0, 'parado pelo painel');
 
 // ---- iniciar com o Windows: um atalho .cmd na pasta Inicializar do usuario (nao precisa de administrador) ----
 const pastaInicializar = () => process.env.APPDATA && path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
@@ -112,4 +116,4 @@ const cancelarDesligamento = () => {
   }
 };
 
-module.exports = { aoDesligar, aoSalvar, sair, reiniciar, info, definirInicioComWindows, modo, portaLivre, desligarWindows, cancelarDesligamento, reinicioPendente };
+module.exports = { aoDesligar, aoSalvar, sair, reiniciar, parar, info, definirInicioComWindows, modo, portaLivre, desligarWindows, cancelarDesligamento, reinicioPendente };

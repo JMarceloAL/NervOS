@@ -14,6 +14,7 @@ const ABAS = [
     { k: 'projetos', nome: 'Projetos', perm: 'projetos.ver' },
     { k: 'processos', nome: 'Processos', perm: 'processos.ver' },
     { k: 'arquivos', nome: 'Arquivos', perm: 'arquivos.ver' },
+    { k: 'terminal', nome: 'Terminal', perm: ['sistema.terminal', 'containers.terminal'] },
     { k: 'graficos', nome: 'Gráficos', perm: 'monitor.ver' },
     { k: 'tarefas', nome: 'Tarefas', perm: 'tarefas.gerenciar' },
     { k: 'atividades', nome: 'Atividades', perm: 'atividades.ver' },
@@ -23,6 +24,7 @@ const gb = b => b == null ? '-' : (b / 1073741824).toFixed(1) + ' GB';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const q = s => JSON.stringify(s).replace(/"/g, '&quot;');   // valor seguro dentro de onclick="..."
 const pode = p => !!ME && ME.permissoes.includes(p);
+const podeAba = a => !a.perm || [].concat(a.perm).some(pode);   // perm pode ser uma lista (basta uma)
 
 const isLoginPage = !!document.getElementById('login');
 const isPainelPage = !!document.getElementById('app');
@@ -126,8 +128,9 @@ function montarNav() {
     const u = $('#usuario-atual');
     if (u) u.innerHTML = `<b>${esc(ME.usuario)}</b><span>${esc(ME.perfil ? ME.perfil.nome : 'sem perfil')}</span>`;
     // Sistema aparece para todos: quem nao administra ve so "Minha conta" (trocar a propria senha)
-    navEl.innerHTML = ABAS.filter(a => !a.perm || pode(a.perm)).map(a => `<button data-k=${a.k} onclick="ir('${a.k}')">${a.nome}</button>`).join('')
+    navEl.innerHTML = ABAS.filter(podeAba).map(a => `<button data-k=${a.k} onclick="ir('${a.k}')">${a.nome}</button>`).join('')
         + '<button class="nav-sep" onclick="modalSistema()">Sistema</button><button onclick="sair()">Sair</button>';
+    if (TERMS.raiz) termDesenharAbas();   // mantem o contador de terminais abertos
 }
 
 // recarrega as permissoes (ex.: depois de editar o proprio usuario)
@@ -135,7 +138,7 @@ async function atualizarSessao() {
     ME = await api('/api/me');
     montarNav();
     const a = ABAS.find(x => x.k === aba);
-    ir(a && (!a.perm || pode(a.perm)) ? aba : 'inicio');
+    ir(a && podeAba(a) ? aba : 'inicio');
 }
 
 // menu recolhivel do celular (no computador o botao fica escondido pelo CSS)
@@ -184,16 +187,18 @@ const botoesProjeto = p => {
         + `<button class="btn" onclick="logsProjeto(${q(p.nome)})">Logs</button>`
         + (pode('projetos.gerenciar') ? `<button class="btn" onclick="editarProjeto(${q(p.nome)})">Editar</button><button class="btn d" onclick="removerProjeto(${q(p.nome)})">Remover</button>` : '');
 };
-// botoes de um container, conforme as permissoes
-const botoesContainer = (c, completo) => {
+// botoes de um container, conforme as permissoes (membro = container dentro do card de um app do compose)
+const botoesContainer = (c, completo, membro) => {
     const on = c.estado === 'running';
     return (pode('containers.controlar') ? (on
         ? `<button class=btn onclick="acao('${c.id}','restart')">Reiniciar</button><button class=btn onclick="acao('${c.id}','stop')">Parar</button>${completo ? `<button class=btn onclick="acao('${c.id}','reset')">Reset</button>` : ''}`
         : `<button class="btn p" onclick="acao('${c.id}','start')">Iniciar</button>`) : '')
         + `<button class=btn onclick="logs('${c.id}')">Logs</button>`
         + (on && pode('containers.terminal') ? `<button class=btn onclick="modalTerminal('${c.id}', ${q(c.nome)})" title="Rodar comandos dentro do container">Terminal</button>` : '')
+        + (pode('containers.editar') ? `<button class=btn onclick="editarContainer('${c.id}')" title="Portas, variáveis e pastas do container">Editar</button>` : '')
         + (completo && c.atualizavel && pode('containers.atualizar') ? `<button class="btn ${c.atualizacao ? 'p' : ''}" onclick="confirmarAtualizacao('${c.id}', ${q(c.nome)})">Atualizar</button>` : '')
-        + (completo && pode('containers.remover') ? `<button class="btn d" onclick="removerContainer('${c.id}', ${q(c.nome)})">Remover</button>` : '');
+        + (completo && pode('containers.remover') ? `<button class="btn d" onclick="removerContainer('${c.id}', ${q(c.nome)})">Remover</button>` : '')
+        + (completo && !membro && pode('containers.desinstalar') ? `<button class="btn d" onclick="desinstalarApp('${c.id}')" title="Apaga o container, a imagem, os volumes e as redes do app">Desinstalar</button>` : '');
 };
 
 // ---- listas de apps com filtro (Inicio, Projetos e Containers) ----
@@ -233,30 +238,94 @@ const cardProjeto = p => `
         </div>
         ${camadaCarregando('p:' + p.nome)}
     </div>`;
-const cardContainer = (c, completo) => `
+const cardContainer = (c, completo, membro) => `
     <div class="card app-mini${classeCard('c:' + c.id)}">
         <div class="topo"><h3 title="${esc(c.nome)}">${esc(c.nome)}</h3>${pill(c.estado === 'running')}</div>
         <div class="mu linha1" title="${esc(c.imagem)}">${esc(c.imagem)}</div>
         <div class="mu linha1">${esc(c.status || c.estado || '')}</div>
         ${c.atualizacao ? '<span class="selo-atualizacao" title="Existe uma versão mais nova desta imagem">⬆ atualização disponível</span>' : ''}
-        <div class="acoes">${c.estado === 'running' ? botoesWeb(c) : ''}${botoesContainer(c, completo)}</div>
+        <div class="acoes">${c.estado === 'running' ? botoesWeb(c) : ''}${botoesContainer(c, completo, membro)}</div>
         ${camadaCarregando('c:' + c.id)}
     </div>`;
 
+// ---- apps de docker-compose (ex.: jitsi-web-1, jitsi-jvb-1...): um card so, com abinha para ver cada container ----
+const EXPANDIDOS = new Set();   // nomes dos grupos abertos (a lista se redesenha a cada 4 s)
+const agruparContainers = l => {
+    const grupos = new Map();
+    l.forEach(c => { if (c.grupo) grupos.set(c.grupo, [...(grupos.get(c.grupo) || []), c]); });
+    const vistos = new Set();
+    return l.flatMap(c => {
+        const g = c.grupo && grupos.get(c.grupo);
+        if (!g || g.length < 2) return [c];
+        if (vistos.has(c.grupo)) return [];
+        vistos.add(c.grupo);
+        return [{ nome: c.grupo, membros: g, rodando: g.filter(m => m.estado === 'running').length }];
+    });
+};
+const acharGrupo = nome => ['dk', 'cont'].map(k => (DADOS[k] || []).find(x => x.membros && x.nome === nome)).find(Boolean);
+function alternarGrupo(nome) {
+    EXPANDIDOS.has(nome) ? EXPANDIDOS.delete(nome) : EXPANDIDOS.add(nome);
+    redesenharCards();
+}
+// iniciar / parar / reiniciar o app inteiro: a acao vale para todos os containers do grupo
+function acaoGrupo(nome, a) {
+    const g = acharGrupo(nome); if (!g) return;
+    const alvos = g.membros.filter(m => a === 'start' ? m.estado !== 'running' : a === 'stop' ? m.estado === 'running' : true);
+    return comCarregando('g:' + nome, a, async () => {
+        const r = await Promise.allSettled(alvos.map(m => api(`/api/containers/${m.id}/${a}`, { method: 'POST' })));
+        const falhas = r.filter(x => x.status === 'rejected' && x.reason).map(x => x.reason.message);
+        if (falhas.length) throw new Error(falhas.join('\n'));
+    });
+}
+const cardGrupo = (g, completo) => {
+    const n = g.membros.length, aberto = EXPANDIDOS.has(g.nome), nm = q(g.nome);
+    const estado = g.rodando === n ? pill(true) : !g.rodando ? pill(false) : `<span class="status-pill parcial">${g.rodando}/${n} online</span>`;
+    const servicos = g.membros.map(m => m.servico || m.nome).join(', ');
+    const controles = pode('containers.controlar') ? (g.rodando
+        ? `${g.rodando < n ? `<button class="btn p" onclick="acaoGrupo(${nm},'start')">Iniciar todos</button>` : ''}<button class=btn onclick="acaoGrupo(${nm},'restart')">Reiniciar</button><button class=btn onclick="acaoGrupo(${nm},'stop')">Parar</button>`
+        : `<button class="btn p" onclick="acaoGrupo(${nm},'start')">Iniciar</button>`) : '';
+    const desinstalar = completo && pode('containers.desinstalar') ? `<button class="btn d" onclick="desinstalarApp('${g.membros[0].id}')" title="Apaga todos os containers, imagens, volumes e redes do app">Desinstalar</button>` : '';
+    return `
+    <div class="card app-mini grupo${aberto ? ' aberto' : ''}${classeCard('g:' + g.nome)}">
+        <div class="topo"><h3 title="${esc(g.nome)}">${esc(g.nome)}</h3>${estado}</div>
+        <div class="mu linha1" title="${esc(servicos)}">${n} containers · ${esc(servicos)}</div>
+        <div class="mu linha1">${g.rodando === n ? 'Todos rodando' : g.rodando ? `${g.rodando} de ${n} rodando` : 'Todos parados'}</div>
+        ${g.membros.some(m => m.atualizacao) ? '<span class="selo-atualizacao" title="Algum container deste app tem versão mais nova">⬆ atualização disponível</span>' : ''}
+        <div class="acoes">${g.membros.filter(m => m.estado === 'running').map(botoesWeb).join('')}${controles}${desinstalar}</div>
+        ${aberto ? `<div class="grid apps-grid grupo-membros">${g.membros.map(m => cardContainer(m, completo, true)).join('')}</div>` : ''}
+        <button class="aba-grupo" onclick="alternarGrupo(${nm})" aria-expanded="${aberto}">${aberto ? '▴ recolher' : `▾ ver os ${n} containers`}</button>
+        ${camadaCarregando('g:' + g.nome)}
+    </div>`;
+};
+
+const textoContainer = c => [c.nome, c.imagem, c.status, c.grupo, ...(c.portas || [])].join(' ');
+const SECAO_CONTAINERS = completo => ({
+    vazio: 'Nenhum container no Docker ainda. Instale apps pela Loja.',
+    on: x => x.membros ? x.rodando > 0 : x.estado === 'running',
+    texto: x => x.membros ? x.membros.map(textoContainer).join(' ') : textoContainer(x),
+    card: x => x.membros ? cardGrupo(x, completo) : cardContainer(x, completo)
+});
+
 const SECOES = {
     sis: { vazio: 'Nenhum app do sistema cadastrado.', on: p => p.status === 'running', texto: p => [p.nome, p.pasta, p.porta].join(' '), card: cardProjeto, aba: 'projetos', limite: 12 },
-    dk: { vazio: 'Nenhum container no Docker ainda. Instale apps pela Loja.', on: c => c.estado === 'running', texto: c => [c.nome, c.imagem, c.status, ...(c.portas || [])].join(' '), card: c => cardContainer(c, false), aba: 'apps', limite: 12 },
+    dk: { ...SECAO_CONTAINERS(false), aba: 'apps', limite: 12 },
     proj: { vazio: 'Nenhum projeto adicionado ainda.', on: p => p.status === 'running', texto: p => [p.nome, p.pasta, p.porta].join(' '), card: cardProjeto },
-    cont: { vazio: 'Nenhum container no Docker ainda. Instale apps pela Loja.', on: c => c.estado === 'running', texto: c => [c.nome, c.imagem, c.status, ...(c.portas || [])].join(' '), card: c => cardContainer(c, true) }
+    cont: SECAO_CONTAINERS(true),
+    // Inicio > Em execucao agora: apps do sistema e do Docker ligados, com os mesmos cards das outras listas
+    exec: {
+        vazio: 'Nada rodando agora.', on: () => true,
+        texto: x => 'estado' in x || x.membros ? SECAO_CONTAINERS(false).texto(x) : SECOES.sis.texto(x),
+        card: x => 'estado' in x || x.membros ? SECAO_CONTAINERS(false).card(x) : cardProjeto(x)
+    }
 };
 const FILTROS = {}, DADOS = {};
 
-// campo de busca + Todos/Online/Offline (com contagem)
-const barraFiltro = k => {
+// campo de busca + Todos/Online/Offline (com contagem); sem estado: so a busca (lista que so tem apps ligados)
+const barraFiltro = (k, comEstado = true) => {
     const f = FILTROS[k] = FILTROS[k] || { q: '', st: '' };
     return `<div class="filtro-bar">
         <input id="f-${k}" placeholder="Filtrar por nome, imagem, pasta ou porta..." value="${esc(f.q)}" autocomplete="off" oninput="filtrarLista('${k}', this.value)">
-        <select id="fs-${k}" onchange="filtrarLista('${k}', null, this.value)"></select>
+        ${comEstado ? `<select id="fs-${k}" onchange="filtrarLista('${k}', null, this.value)"></select>` : ''}
     </div>`;
 };
 const areaLista = k => `<div class="grid apps-grid" id="l-${k}"></div><div class="mais" id="m-${k}"></div>`;
@@ -437,6 +506,7 @@ const V = {
         if (!$('#ini')) {
             const partes = [];
             if (s) partes.push('<div class="card" style="min-width:0;"><h3>Status do sistema</h3><div id="ini-status"></div></div>');
+            if (apps || dockerApps) partes.push(`<div class="card" style="min-width:0;"><div class="secao-topo"><h3>Em execução agora</h3>${barraFiltro('exec', false)}<span class="mu" id="exec-n"></span></div>${areaLista('exec')}<div class="mu" id="exec-aviso" style="margin-top:8px;"></div></div>`);
             if (apps) partes.push(`<div class="card" style="min-width:0;"><div class="secao-topo"><h3>Apps do sistema</h3>${barraFiltro('sis')}</div>${areaLista('sis')}</div>`);
             if (dockerApps) partes.push(`<div class="card" style="min-width:0;"><div class="secao-topo"><h3>Apps do Docker</h3>${barraFiltro('dk')}</div>${areaLista('dk')}</div>`);
             if (!partes.length) partes.push(`<div class=card><h3>Bem-vindo, ${esc(ME.usuario)}</h3><div class=mu>Seu perfil ainda não tem permissões. Peça a um administrador para liberar o que você precisa.</div></div>`);
@@ -445,7 +515,16 @@ const V = {
         if (s) desenharStatus(s);
         if (apps) { DADOS.sis = apps.filter(p => p.tipo === 'local'); desenharLista('sis'); }
         if (dockerApps && dockerApps.erroDocker) { await statusDocker(); mostrarAvisosDocker(); }
-        else if (dockerApps) { DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker(); DADOS.dk = dockerApps; desenharLista('dk'); }
+        else if (dockerApps) { DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker(); DADOS.dk = agruparContainers(dockerApps); desenharLista('dk'); }
+        // em execucao: os ligados das duas listas acima (com o Docker fechado, so os apps do sistema)
+        if ($('#l-exec')) {
+            const dockerFora = !!(dockerApps && dockerApps.erroDocker);
+            const sis = apps ? DADOS.sis.filter(SECOES.sis.on) : [], dk = dockerApps && !dockerFora ? DADOS.dk.filter(SECOES.dk.on) : [];
+            DADOS.exec = [...sis, ...dk].sort((a, b) => a.nome.localeCompare(b.nome));
+            desenharLista('exec');
+            $('#exec-n').textContent = DADOS.exec.length ? `${DADOS.exec.length} rodando · ${sis.length} do sistema · ${dk.length} do Docker` : '';
+            $('#exec-aviso').textContent = dockerFora ? 'O Docker Desktop não está respondendo: os containers não aparecem aqui.' : '';
+        }
     },
     async apps() {
         let l = null, falha = null;
@@ -453,7 +532,7 @@ const V = {
         if (!$('#cont')) $('#m').innerHTML = `<div id="cont" class="card" style="min-width:0;"><div class="secao-topo"><h3>Containers</h3>${barraFiltro('cont')}<button class="btn" style="margin:0;" onclick="verificarAtualizacoes(this)" title="Procura versões novas das imagens (também é feito sozinho a cada 6 h)">Verificar atualizações</button>${ME.todosApps ? '<button class="btn" style="margin:0;" onclick="modalRecursos()" title="Espaço usado pelo Docker: imagens, volumes e redes">Imagens e volumes</button>' : ''}</div>${areaLista('cont')}</div>`;
         if (falha) { await statusDocker(); mostrarAvisosDocker(); return; }
         DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker();
-        DADOS.cont = l; desenharLista('cont');
+        DADOS.cont = agruparContainers(l); desenharLista('cont');
     },
     async loja() {
         $('#m').innerHTML = `
@@ -516,7 +595,11 @@ const V = {
     },
     async arquivos(p = '') {
         const j = await api('/api/arquivos?p=' + encodeURIComponent(p));
-        AR = j.caminho;
+        fecharMenuArq();
+        if (j.caminho !== AR) { AR_SEL.clear(); AR_ULTIMO = null; AR_VISTA.q = ''; }   // outra pasta: comeca sem selecao nem filtro
+        AR = j.caminho; AR_RAIZ = j.raiz || ''; AR_ITENS = j.itens;
+        const existem = new Set(j.itens.map(i => i.caminho));
+        [...AR_SEL].forEach(f => { if (!existem.has(f)) AR_SEL.delete(f); });   // apagados/movidos saem da selecao
         if (!j.caminho) {   // raiz: discos (com uso) e pastas liberadas para o perfil
             $('#m').innerHTML = `<div class=card><div class="topo"><h3>Discos e pastas</h3>${pode('arquivos.apagar') ? '<button class="btn" style="margin:0;" onclick="modalLixeira()">🗑 Lixeira</button>' : ''}</div>${j.itens.length ? `<div class="discos-grid">${j.itens.map(i => {
                 const d = i.disco, pct = d && d.total ? (d.usado / d.total * 100) : null;
@@ -527,17 +610,28 @@ const V = {
             }).join('')}</div>` : '<div class=mu>Nenhum disco ou pasta liberado para o seu perfil. Peça a um administrador.</div>'}</div>`;
             return;
         }
-        const ed = pode('arquivos.editar'), ap = pode('arquivos.apagar');
-        const icone = i => i.pasta ? '📁' : EXT_IMAGEM.test(i.nome) ? '🖼️' : EXT_TEXTO.test(i.nome) ? '📃' : '📄';
-        $('#m').innerHTML = `<div class=card>
-<div class="mu" style="word-break:break-all;">${esc(j.caminho)}</div>
-<div class=row><a onclick="V.arquivos(${q(j.pai)})">⬆ Voltar</a><span class="arq-acoes">
-    <button class=btn onclick="baixarZip(${q(j.caminho)})" title="Baixa esta pasta inteira compactada">⬇ Baixar pasta (.zip)</button>
-    ${ed ? `<button class=btn onclick="novaPasta()">Nova pasta</button><label class="btn p">⬆ Enviar arquivos<input type=file multiple hidden onchange="enviar(this)"></label>` : ''}
-    ${ap ? '<button class=btn onclick="modalLixeira()" title="Itens apagados pelo painel">🗑 Lixeira</button>' : ''}
-</span></div>
-${ed ? '<div class="mu dica-arrastar">Dica: arraste arquivos do seu computador para esta janela para enviar.</div>' : ''}
-${j.itens.map(i => `<div class=row><a onclick="${i.pasta ? `V.arquivos(${q(i.caminho)})` : `abrirArquivo(${q(i.caminho)})`}" title="${i.pasta ? 'Abrir pasta' : 'Pré-visualizar'}">${icone(i)} ${esc(i.nome)}</a><span class="mu arq-icones">${i.pasta ? `<a title="Baixar como .zip" onclick="baixarZip(${q(i.caminho)})">⬇</a>` : `${tamanho(i.tam)} <a title="Baixar" onclick="baixar(${q(i.caminho)})">⬇</a> <a title="${ed ? 'Editar texto' : 'Ver texto'}" onclick="editar(${q(i.caminho)})">📝</a>`}${ed ? ` <a title="Renomear ou mover" onclick="renomear(${q(i.caminho)})">✏️</a> <a title="Copiar" onclick="copiar(${q(i.caminho)})">⧉</a>` : ''}${ap ? ` <a title="Apagar" onclick="apagar(${q(i.caminho)})">🗑</a>` : ''}</span></div>`).join('') || '<div class=mu style="padding:8px 6px;">Pasta vazia.</div>'}</div>`;
+        const ed = pode('arquivos.editar');
+        const col = (k, t) => `<a class="${AR_VISTA.ord === k ? 'on' : ''}" onclick="ordenarArq('${k}')" title="Ordenar por ${t.toLowerCase()}">${t}${AR_VISTA.ord === k ? (AR_VISTA.inv ? ' ↓' : ' ↑') : ''}</a>`;
+        // barra normal e barra de selecao ficam no mesmo lugar (uma ou outra aparece);
+        // a normal nao e redesenhada, entao o filtro nao perde o foco
+        $('#m').innerHTML = `<div class="card arq" id="arq" oncontextmenu="menuArq(event, null)">
+<div class="arq-barra arq-normal">
+    <button class="btn arq-ic" onclick="V.arquivos(${q(j.pai)})" title="Voltar para a pasta acima (Backspace)">←</button>
+    <div class="trilha" role="navigation" aria-label="Caminho">${trilhaArq(j.caminho, AR_RAIZ, 'V.arquivos', true)}</div>
+    <span class="arq-ferramentas">
+        <input id="arq-q" type="search" placeholder="Filtrar…" autocomplete="off" value="${esc(AR_VISTA.q)}" oninput="AR_VISTA.q=this.value;desenharArquivos()">
+        ${ed ? `<button class="btn" onclick="novaPasta()">+ Pasta</button><label class="btn p">⬆ Enviar<input type=file multiple hidden onchange="enviar(this)"></label>` : ''}
+        <button class="btn arq-ic arq-menu-btn" onclick="menuArq(event, null)" title="Mais opções">⋯</button>
+    </span>
+</div>
+<div class="arq-barra arq-sel" id="arq-sel"></div>
+<div id="arq-area"></div>
+<div class="arq-cab"><input type="checkbox" class="arq-check" id="arq-todos" title="Selecionar tudo (Ctrl+A)" onclick="selecionarTudoArq(this.checked)">${col('nome', 'Nome')}<span class="arq-tam">${col('tam', 'Tamanho')}</span><span class="arq-data">${col('mod', 'Modificado')}</span><span></span></div>
+<div id="arq-lista"></div>
+<div class="arq-rodape mu"><span id="arq-n"></span>${ed ? '<span>Arraste arquivos do computador para cá para enviar · botão direito para mais opções</span>' : ''}</div>
+</div>`;
+        desenharArquivos();
+        const t = $('#arq .trilha'); if (t) t.scrollLeft = t.scrollWidth;   // caminho longo: mostra o fim (a pasta atual)
     },
     async usuarios() {
         const [us, ps, cat] = await Promise.all([api('/api/usuarios'), api('/api/perfis'), catalogoPerm()]);
@@ -581,6 +675,44 @@ ${j.itens.map(i => `<div class=row><a onclick="${i.pasta ? `V.arquivos(${q(i.cam
     }
 };
 
+// ---- editar container: as mesmas opcoes da instalacao (portas, variaveis, pastas); o servidor recria o container ----
+const linhaEnv = (n = '', v = '') => `<div class="ed-env"><input class="ed-env-n" value="${esc(n)}" placeholder="NOME" autocomplete="off" spellcheck="false"><input class="ed-env-v" value="${esc(v)}" placeholder="valor" autocomplete="off" spellcheck="false"><button type="button" class="btn" onclick="this.parentNode.remove()" title="Remover variável">✕</button></div>`;
+async function editarContainer(id) {
+    let c;
+    try { c = await api(`/api/containers/${id}/config`); } catch (e) { if (e) alert(e.message); return; }
+    const portas = c.rede === 'host' ? '<p class="mu">Este container usa a rede do host: as portas não são mapeadas.</p>'
+        : c.portas.length ? `<div class="form-grid">${c.portas.map((p, i) => p.qtd > 1
+            ? `<label class="mu">${p.container}-${p.container + p.qtd - 1}/${p.proto}</label><div class="faixa-porta"><input class="ed-porta" data-i="${i}" type="number" min="1" max="65535" value="${p.host ?? ''}" placeholder="não publicada"><span class="mu">faixa de ${p.qtd} portas (informe a primeira)</span></div>`
+            : `<label class="mu">${p.container}/${p.proto}</label><input class="ed-porta" data-i="${i}" type="number" min="1" max="65535" value="${p.host ?? ''}" placeholder="não publicada">`).join('')}</div>`
+        : '<p class="mu">A imagem não declara portas.</p>';
+    const volumes = c.volumes.length ? `<div class="form-grid">${c.volumes.map((v, i) => `<label class="mu" title="${esc(v.destino)}">${esc(v.destino)}${v.somenteLeitura ? ' (leitura)' : ''}</label>
+            <div class="vol-campo"><input class="in-vol" data-i="${i}" value="${v.tipo === 'pasta' ? esc(v.origem) : ''}" placeholder="${v.tipo === 'volume' && !v.anonimo ? `volume do Docker: ${esc(v.origem)}` : 'volume do Docker'}" autocomplete="off"><button type="button" class="btn" onclick="escolherPastaVolume(${i})" title="Escolher uma pasta do PC">📁 Selecionar</button></div>`).join('')}</div>
+            <p class="mu">Trocar a pasta não copia os dados: o app passa a ver o que tem na pasta nova. O volume ou a pasta antiga continua guardado.</p>`
+        : '<p class="mu">Este container não tem pastas montadas.</p>';
+    modalConfirmar('Editar ' + c.nome, `
+        ${c.compose ? `<p class="aviso-txt">⚠ Este container faz parte do docker-compose <b>${esc(c.compose)}</b>. Se o compose for executado de novo, ele pode desfazer estas mudanças.</p>` : ''}
+        <div class="mu" style="word-break:break-all;">Imagem: ${esc(c.imagem)}</div>
+        <p class="mu">Ao salvar, o container é recriado com a configuração nova${c.rodando ? ' e fica fora do ar por alguns segundos' : ''}. Dados e volumes são mantidos; se algo der errado, o container antigo volta como estava.</p>
+        <div class="sec">Portas <span class="mu">porta no PC para cada porta do app (vazio = não publica)</span></div>${portas}
+        <div class="sec">Variáveis de ambiente <span class="mu">as que vêm da imagem não aparecem aqui</span></div>
+        <div id="ed-envs">${c.env.map(e => linhaEnv(e.nome, e.valor)).join('')}</div>
+        <button type="button" class="btn" onclick="document.getElementById('ed-envs').insertAdjacentHTML('beforeend', linhaEnv())">+ Variável</button>
+        <div class="sec">Dados <span class="mu">vazio = volume do Docker; ou uma pasta do PC, ex.: D:\\Midia</span></div>${volumes}`,
+        'Salvar e recriar', async () => {
+            const portas = [], volumes = [];
+            document.querySelectorAll('#confirm-modal .ed-porta').forEach(i => { portas[i.dataset.i] = i.value; });
+            document.querySelectorAll('#confirm-modal .in-vol').forEach(i => { volumes[i.dataset.i] = i.value; });
+            const env = [...document.querySelectorAll('#confirm-modal .ed-env')].map(r => ({ nome: r.querySelector('.ed-env-n').value.trim(), valor: r.querySelector('.ed-env-v').value }))
+                .filter(e => e.nome || e.valor);   // linha vazia: ignora
+            const ok = $('#cf-ok'), rotulo = ok.textContent;
+            ok.textContent = 'Recriando…';
+            try {
+                const r = await api(`/api/containers/${id}/config`, { method: 'PUT', body: JSON.stringify({ portas, env, volumes }) });
+                if (r.mudou) setTimeout(render, 0);
+            } finally { if (document.getElementById('cf-ok')) ok.textContent = rotulo; }
+        }, 'modal-md');
+}
+
 // ---- atualizar container: baixa a imagem nova e recria mantendo dados e configuracao ----
 function confirmarAtualizacao(id, nome) {
     modalConfirmar('Atualizar ' + nome, `
@@ -619,6 +751,31 @@ function removerContainer(id, nome) {
         await api(`/api/containers/${id}/remove`, { method: 'POST' });
         render();
     });
+}
+
+// ---- desinstalar: mostra tudo o que sai do Docker Desktop antes de confirmar ----
+async function desinstalarApp(id) {
+    let p;
+    try { p = await api(`/api/containers/${id}/desinstalar`); } catch (e) { if (e) alert(e.message); return; }
+    const lista = (titulo, l) => l.length ? `<p style="margin:10px 0 4px;"><b>${titulo}</b></p><ul class="mu" style="margin:0;padding-left:18px;">${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+    const corpo = `<p>Desinstalar <b>${esc(p.app)}</b>? Tudo isto será apagado do Docker Desktop:</p>`
+        + lista('Containers', p.containers) + lista('Imagens', p.imagens) + lista('Volumes (com os dados do app)', p.volumes) + lista('Redes', p.redes)
+        + (p.mantidas.length ? `<p class="mu">Imagem mantida porque outro container também usa: ${esc(p.mantidas.join(', '))}</p>` : '')
+        + (p.pastas.length ? `<p class="mu">Pastas do PC usadas pelo app <b>não</b> são apagadas: ${esc(p.pastas.join(', '))}</p>` : '')
+        + '<p class="mu">As tarefas agendadas deste app também são removidas.</p>'
+        + (p.volumes.length ? '<label style="display:flex;gap:6px;align-items:center;margin-top:10px;"><input type="checkbox" id="ds-ok"> Entendo que os dados do app serão apagados e não dá para desfazer</label>' : '');
+    modalConfirmar('Desinstalar app', corpo, 'Desinstalar', async () => {
+        const marcado = $('#ds-ok');
+        if (marcado && !marcado.checked) throw new Error('Marque a confirmação para apagar os dados');
+        const ok = $('#cf-ok');
+        ok.textContent = 'Desinstalando…';
+        let r;
+        try { r = await api(`/api/containers/${id}/desinstalar`, { method: 'POST' }); }
+        catch (e) { ok.textContent = 'Desinstalar'; throw e; }
+        render();
+        // o modal de confirmacao fecha logo depois desta funcao: o aviso abre em seguida
+        if (r.falhas.length) setTimeout(() => modalConfirmar('Desinstalação incompleta', `<p>${esc(r.app)} : nem tudo foi apagado.</p>${lista('Falhas', r.falhas)}<p class="mu">Dá para apagar o que sobrou em Containers → Imagens e volumes.</p>`, null, null), 0);
+    }, 'modal-md');
 }
 
 // ---- imagens, volumes e redes do Docker: espaco usado e limpeza ----
@@ -700,124 +857,364 @@ async function apagarRecurso(tipo, id, nome, b) {
     catch (e) { if (e && $('#dk-msg')) $('#dk-msg').innerHTML = `<span class="erro-txt">${esc(e.message)}</span>`; b.disabled = false; }
 }
 
-// ---- terminal do container (WebSocket + docker exec) ----
-// modo linha: digita o comando e Enter. A saida tem as cores e movimentos de cursor removidos,
-// entao programas de tela cheia (vim, top, nano) nao funcionam aqui.
-let TERM = null;
+// ---- aba Terminal: varios terminais em abas (PowerShell/cmd do Windows e containers) ----
+// Modo linha: digita o comando e Enter (Shift+Enter = nova linha). Cores ANSI aparecem; movimentos de cursor sao
+// removidos, entao programas de tela cheia (vim, top, nano) nao funcionam aqui.
+// Os terminais continuam abertos ao trocar de aba do painel; so fecham no ✕ (ou ao sair/recarregar a pagina).
+const TERMS = { lista: [], ativo: null, seq: 0, raiz: null, lado: false, fonte: 13, hist: {} };
+try { TERMS.fonte = Math.min(22, Math.max(9, Number(localStorage.termFonte) || 13)); TERMS.lado = localStorage.termLado === '1'; } catch { }
 const TERM_MAX = 200000;
-function fecharTerminal() {
-    if (TERM) { try { TERM.sock.close(); } catch { } TERM = null; }
-    const m = document.getElementById('term-modal'); if (m) m.remove();
-}
-// tira as sequencias de escape (cores, titulo da janela, cursor) que o shell manda
+const TERM_TIPOS = { powershell: 'PowerShell', cmd: 'Prompt de Comando', container: 'Container' };
+const termAtual = () => TERMS.lista.find(t => t.id === TERMS.ativo) || null;
+const termDe = id => TERMS.lista.find(t => t.id === id) || null;
+
+// tira as sequencias de escape que nao sao cor (titulo da janela, cursor, modos); as de cor (…m) ficam para o desenho
 const limparAnsi = s => s
     .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '')
-    .replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]/g, '')
+    .replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-ln-~]/g, '')
+    .replace(/\x1b\[[?<>=][0-9;]*m/g, '')
     .replace(/\x1b[()*+][A-Za-z0-9]/g, '')
     .replace(/\x1b[=>78DEHMc]/g, '');
-function termEscrever(d) {
-    if (!TERM) return;
-    let t = TERM.texto;
-    for (const ch of limparAnsi(d).replace(/\r\n/g, '\n')) {
-        if (ch === '\r') { t = t.slice(0, t.lastIndexOf('\n') + 1); TERM.voltou = true; }   // volta ao inicio da linha
-        else if (ch === '\b') { if (t && !t.endsWith('\n')) t = t.slice(0, -1); }
-        else if (ch === '\n' || ch === '\t' || ch >= ' ') t += ch;
+const ANSI_16 = ['#1c1c1c', '#e0443e', '#35e08a', '#e5c33a', '#4a8cf0', '#c66be0', '#3ac4d6', '#d8cfc6', '#7a6f68', '#ff6b61', '#6cf0ac', '#ffe066', '#7aaeff', '#e79bff', '#7ae4f0', '#ffffff'];
+const ansi256 = n => {
+    if (n < 16) return ANSI_16[n];
+    if (n >= 232) { const v = 8 + (n - 232) * 10; return `rgb(${v},${v},${v})`; }
+    n -= 16; const g = [0, 95, 135, 175, 215, 255];
+    return `rgb(${g[Math.floor(n / 36)]},${g[Math.floor(n / 6) % 6]},${g[n % 6]})`;
+};
+// texto com codigos de cor (SGR) -> HTML com <span style>; todo o texto passa por esc()
+function ansiHtml(s) {
+    let fg = null, bg = null, neg = false, sub = false, fraco = false, inv = false, out = '';
+    const partes = s.split(/\x1b\[([0-9;]*)m/);
+    for (let k = 0; k < partes.length; k++) {
+        if (k % 2 === 0) {
+            if (!partes[k]) continue;
+            const f = inv ? (bg || '#000') : fg, b = inv ? (fg || '#d8cfc6') : bg;
+            const st = (f ? `color:${f};` : '') + (b ? `background:${b};` : '') + (neg ? 'font-weight:700;' : '') + (sub ? 'text-decoration:underline;' : '') + (fraco ? 'opacity:.7;' : '');
+            out += st ? `<span style="${st}">${esc(partes[k])}</span>` : esc(partes[k]);
+            continue;
+        }
+        const c = (partes[k] || '0').split(';').map(Number);
+        for (let i = 0; i < c.length; i++) {
+            const v = c[i];
+            if (v === 0) { fg = bg = null; neg = sub = fraco = inv = false; }
+            else if (v === 1) neg = true; else if (v === 2) fraco = true; else if (v === 4) sub = true; else if (v === 7) inv = true;
+            else if (v === 22) neg = fraco = false; else if (v === 24) sub = false; else if (v === 27) inv = false;
+            else if (v >= 30 && v <= 37) fg = ANSI_16[v - 30]; else if (v >= 90 && v <= 97) fg = ANSI_16[v - 82];
+            else if (v >= 40 && v <= 47) bg = ANSI_16[v - 40]; else if (v >= 100 && v <= 107) bg = ANSI_16[v - 92];
+            else if (v === 39) fg = null; else if (v === 49) bg = null;
+            else if (v === 38 || v === 48) {
+                let cor = null;
+                if (c[i + 1] === 5) { cor = ansi256((c[i + 2] || 0) & 255); i += 2; }
+                else if (c[i + 1] === 2) { cor = `rgb(${c[i + 2] & 255},${c[i + 3] & 255},${c[i + 4] & 255})`; i += 4; }
+                if (v === 38) fg = cor; else bg = cor;
+            }
+        }
     }
-    TERM.texto = t.length > TERM_MAX ? t.slice(t.indexOf('\n', t.length - TERM_MAX) + 1) : t;
-    if (!TERM.pendente) TERM.pendente = requestAnimationFrame(() => {
-        if (!TERM) return;
-        TERM.pendente = null;
-        const pre = $('#tm-saida'); if (!pre) return;
+    return out;
+}
+const semCor = s => s.replace(/\x1b\[[0-9;]*m/g, '');
+
+function termEscrever(t, d) {
+    if (!t) return;
+    let x = t.texto;
+    for (const ch of limparAnsi(d).replace(/\r\n/g, '\n')) {
+        if (ch === '\r') x = x.slice(0, x.lastIndexOf('\n') + 1);   // volta ao inicio da linha
+        else if (ch === '\b') { if (x && !x.endsWith('\n')) x = x.slice(0, -1); }
+        else if (ch === '\n' || ch === '\t' || ch === '\x1b' || ch >= ' ') x += ch;
+    }
+    t.texto = x.length > TERM_MAX ? x.slice(x.indexOf('\n', x.length - TERM_MAX) + 1) : x;
+    if (t.id !== TERMS.ativo && !TERMS.lado && d.trim()) { t.novo = true; termDesenharAbas(); }
+    if (!t.pendente) t.pendente = requestAnimationFrame(() => {
+        t.pendente = null;
+        const pre = t.el.pre;
         const fim = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
-        pre.textContent = TERM.texto;
+        pre.innerHTML = ansiHtml(t.texto);
         if (fim) pre.scrollTop = pre.scrollHeight;
     });
 }
-function termAviso(msg, erro) {
-    const a = $('#tm-aviso'); if (a) { a.textContent = msg; a.className = erro ? 'erro-txt' : 'mu'; }
-    const i = $('#tm-in'); if (i) i.disabled = true;
+function termAviso(t, msg, erro, reabrir) {
+    t.el.aviso.innerHTML = esc(msg) + (reabrir ? ` <a onclick="termReabrir(${t.id})">Reabrir</a>` : '');
+    t.el.aviso.className = 'tm-aviso ' + (erro ? 'erro-txt' : 'mu');
 }
-function termEnviar(d) { if (TERM && TERM.sock.readyState === 1) TERM.sock.send(JSON.stringify({ t: 'entrada', d })); }
-function termTamanho() {
-    const pre = $('#tm-saida'); if (!pre || !TERM || TERM.sock.readyState !== 1) return;
-    TERM.sock.send(JSON.stringify({ t: 'tamanho', l: Math.floor((pre.clientWidth - 24) / 7.3), a: Math.floor((pre.clientHeight - 24) / 18) }));
+// estado: conectando | senha | pronto | fechado (bolinha na aba)
+function termEstado(t, e) { t.estado = e; termDesenharAbas(); }
+function termLimpar(t = termAtual()) { if (!t) return; t.texto = t.texto.slice(t.texto.lastIndexOf('\n') + 1); termEscrever(t, ''); }
+function termEnviar(d, t = termAtual()) { if (t && t.sock && t.sock.readyState === 1) t.sock.send(JSON.stringify({ t: 'entrada', d })); }
+function termTamanho(t) {
+    if (!t || t.tipo !== 'container' || !t.sock || t.sock.readyState !== 1) return;
+    const pre = t.el.pre; if (!pre.clientWidth) return;
+    t.sock.send(JSON.stringify({ t: 'tamanho', l: Math.floor((pre.clientWidth - 24) / (TERMS.fonte * 0.6)), a: Math.floor((pre.clientHeight - 24) / (TERMS.fonte * 1.5)) }));
 }
-function modalTerminal(id, nome) {
-    abrirTerminal('Terminal: ' + nome, `/api/containers/${encodeURIComponent(id)}/terminal`, false);
-}
-// terminal do Windows (so Administrador): pede a senha de novo antes de abrir
-function terminalWindows(shell, nome) {
-    fecharConfirmar();
-    abrirTerminal(`${nome} do servidor`, '/api/sistema/terminal?shell=' + encodeURIComponent(shell), true);
-}
-function abrirTerminal(titulo, caminho, sistema) {
-    fecharTerminal();
-    const bg = document.createElement('div');
-    bg.id = 'term-modal';
-    bg.className = 'modal-bg';
-    bg.innerHTML = `
-        <div class="modal modal-lg" role="dialog" aria-modal="true">
-            <div class="modal-h">
-                <h3>${esc(titulo)}${sistema ? ' <span class="tag" title="Comandos rodam no Windows com a conta do NervOS">Windows</span>' : ''}</h3>
-                <div style="display:flex;gap:6px;">
-                    <button class="btn" style="margin:0;" onclick="termEnviar('\\x03')" title="${sistema ? 'Interrompe o comando (reabre o shell)' : 'Interrompe o comando que está rodando'}">Ctrl+C</button>
-                    <button class="btn" style="margin:0;" onclick="if(TERM){TERM.texto='';termEscrever('')}">Limpar</button>
-                    <button class="btn" style="margin:0;" onclick="fecharTerminal()" title="Fechar">✕</button>
-                </div>
+const termTitulo = t => t.nomeProprio || (t.tipo === 'container' ? t.nome : TERM_TIPOS[t.tipo] + (t.pasta ? ' · ' + (t.pasta.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || t.pasta) : ''));
+
+// monta a estrutura da aba uma vez; ela fica guardada em TERMS.raiz e e reaproveitada ao voltar para a aba
+function termRaiz() {
+    if (TERMS.raiz) return TERMS.raiz;
+    const r = document.createElement('div');
+    r.className = 'card'; r.id = 'term-aba';
+    const win = pode('sistema.terminal'), cont = pode('containers.terminal') && pode('containers.ver');
+    r.innerHTML = `
+        <div class="term-topo">
+            <div class="term-abas" id="term-abas" role="tablist"></div>
+            <div class="term-novo">
+                ${win ? `<button class="btn" onclick="abrirTerminal({ tipo: 'powershell' })" title="Novo terminal PowerShell">+ PowerShell</button>
+                <button class="btn" onclick="abrirTerminal({ tipo: 'cmd' })" title="Novo Prompt de Comando">+ CMD</button>` : ''}
+                ${cont ? `<button class="btn" onclick="termEscolherContainer(this)" title="Abrir o terminal de um container ligado">+ Container</button>` : ''}
             </div>
-            <div class="modal-b"><pre class="log terminal" id="tm-saida"></pre></div>
-            <div class="modal-f">
-                <div class="term-linha"><span class="term-prompt">›</span><input id="tm-in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Digite um comando e Enter (↑ ↓ = histórico)"></div>
-                <div id="tm-aviso" class="mu">Conectando…</div>
-            </div>
-        </div>`;
-    document.body.appendChild(bg);
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const sock = new WebSocket(`${proto}://${location.host}${caminho}${caminho.includes('?') ? '&' : '?'}token=${encodeURIComponent(T)}`);
-    TERM = { sock, texto: '', hist: [], pos: 0, pendente: null, sistema, senha: false };
-    const meu = TERM;
-    const modoSenha = (liga, msg, erro) => {
-        meu.senha = liga;
-        const i = $('#tm-in'); if (!i) return;
-        i.type = liga ? 'password' : 'text';
-        i.placeholder = liga ? 'Sua senha do NervOS e Enter' : 'Digite um comando e Enter (↑ ↓ = histórico)';
-        i.value = ''; i.disabled = false; i.focus();
-        const a = $('#tm-aviso'); if (a) { a.textContent = msg || ''; a.className = erro ? 'erro-txt' : 'mu'; }
-    };
-    sock.onopen = () => { if (sistema) return; termAviso('', false); const i = $('#tm-in'); if (i) { i.disabled = false; i.focus(); } termTamanho(); };
-    sock.onmessage = e => {
-        if (TERM !== meu) return;
-        let m; try { m = JSON.parse(e.data); } catch { return; }
-        if (m.t === 'saida') { if (!meu.mediu && !sistema) { meu.mediu = true; termTamanho(); } termEscrever(m.d); }
-        else if (m.t === 'senha') modoSenha(true, m.d);
-        else if (m.t === 'senha-errada') modoSenha(true, m.d, true);
-        else if (m.t === 'pronto') modoSenha(false, 'Cuidado: os comandos rodam direto no Windows. Programas que pedem confirmação (S/N) ou abrem janela não funcionam aqui.');
-        else if (m.t === 'erro' || m.t === 'fim') { meu.terminou = true; termAviso(m.d, m.t === 'erro'); }
-    };
-    sock.onclose = () => { if (TERM === meu && !meu.terminou) termAviso('Conexão encerrada.', false); };
-    const i = $('#tm-in');
-    i.disabled = true;
-    i.addEventListener('keydown', e => {
-        if (e.key === 'Enter' && meu.senha) {   // a senha nao vai para o historico nem para a tela
-            sock.send(JSON.stringify({ t: 'senha', d: i.value })); i.value = ''; i.disabled = true;
-        } else if (meu.senha) {
-            return;
-        } else if (e.key === 'Enter') {
-            const v = i.value;
-            if (v.trim() && meu.hist[meu.hist.length - 1] !== v) meu.hist.push(v);
-            meu.pos = meu.hist.length;
-            termEnviar(v + '\r'); i.value = '';
-        } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault();
-            meu.pos = Math.max(0, Math.min(meu.hist.length, meu.pos + (e.key === 'ArrowUp' ? -1 : 1)));
-            i.value = meu.hist[meu.pos] || '';
-        } else if (e.ctrlKey && !e.altKey && ['c', 'd', 'l'].includes(e.key.toLowerCase()) && !(e.key.toLowerCase() === 'c' && i.selectionStart !== i.selectionEnd)) {
-            e.preventDefault();
-            if (e.key.toLowerCase() === 'l') { meu.texto = ''; termEscrever(''); } else termEnviar(e.key.toLowerCase() === 'c' ? '\x03' : '\x04');
-        } else if (e.key === 'Tab') { e.preventDefault(); if (!sistema) { termEnviar(i.value + '\t'); i.value = ''; } }   // sem TTY o Windows nao completa com Tab
+        </div>
+        <div class="term-ferr">
+            <button class="btn" onclick="termEnviar('\\x03')" title="Interrompe o comando que está rodando (Ctrl+C)">Ctrl+C</button>
+            <button class="btn" onclick="termLimpar()" title="Limpa a tela (Ctrl+L ou cls)">Limpar</button>
+            <button class="btn" onclick="termCopiar()" title="Copia todo o texto do terminal">Copiar</button>
+            <button class="btn" onclick="termSalvar()" title="Baixa o texto do terminal num arquivo .txt">Salvar .txt</button>
+            <button class="btn" onclick="termDuplicar()" title="Abre outro terminal igual, na mesma pasta">Duplicar</button>
+            <span class="term-sep"></span>
+            <button class="btn" onclick="termFonte(-1)" title="Diminuir a letra">A−</button>
+            <button class="btn" onclick="termFonte(1)" title="Aumentar a letra">A+</button>
+            <button class="btn" id="term-lado" onclick="termLado()" title="Mostra todos os terminais abertos ao mesmo tempo">Lado a lado</button>
+        </div>
+        ${win ? '<div class="mu term-dica">O PowerShell e o Prompt de Comando rodam no Windows com a conta que abriu o NervOS, sem passar pelas proteções do painel, e pedem a sua senha a cada terminal aberto.</div>' : ''}
+        <div class="term-paineis" id="term-paineis"></div>
+        <div class="term-vazio mu" id="term-vazio">Nenhum terminal aberto. Use os botões acima para abrir um.</div>`;
+    TERMS.raiz = r;
+    termAplicarVisual();
+    return r;
+}
+function termAplicarVisual() {
+    const r = TERMS.raiz; if (!r) return;
+    r.style.setProperty('--term-fonte', TERMS.fonte + 'px');
+    r.querySelector('#term-paineis').classList.toggle('lado', TERMS.lado);
+    r.querySelector('#term-lado').classList.toggle('on', TERMS.lado);
+}
+function termDesenharAbas() {
+    const r = TERMS.raiz; if (!r) return;
+    r.querySelector('#term-abas').innerHTML = TERMS.lista.map((t, i) => `
+        <div class="term-aba ${t.id === TERMS.ativo ? 'on' : ''} ${t.novo ? 'novo' : ''}" role="tab" onclick="termAtivar(${t.id})" ondblclick="termRenomear(${t.id})" title="${esc(termTitulo(t))}${i < 9 ? ` (Alt+${i + 1})` : ''} · clique duplo para renomear">
+            <span class="term-bola ${t.estado}"></span><span class="term-aba-nome">${esc(termTitulo(t))}</span>
+            <button class="term-x" onclick="event.stopPropagation();fecharTerminal(${t.id})" title="Fechar este terminal" aria-label="Fechar">✕</button>
+        </div>`).join('');
+    r.querySelector('#term-vazio').style.display = TERMS.lista.length ? 'none' : '';
+    TERMS.lista.forEach(t => { t.el.titulo.textContent = termTitulo(t); t.el.painel.classList.toggle('on', t.id === TERMS.ativo); });
+    // contador no menu: lembra que ha terminais abertos mesmo em outra aba do painel
+    const b = document.querySelector('nav button[data-k="terminal"]');
+    if (b) b.textContent = 'Terminal' + (TERMS.lista.length ? ` (${TERMS.lista.length})` : '');
+}
+function termAtivar(id, focar = true) {
+    const t = termDe(id); if (!t) return;
+    TERMS.ativo = id; t.novo = false;
+    termDesenharAbas();
+    t.el.pre.scrollTop = t.el.pre.scrollHeight;
+    if (focar) { const i = t.senha ? t.el.senha : t.el.in; if (!i.disabled) i.focus(); }
+    termTamanho(t);
+}
+function termRenomear(id) {
+    const t = termDe(id); if (!t) return;
+    const n = prompt('Nome deste terminal (vazio = automático):', t.nomeProprio || '');
+    if (n === null) return;
+    t.nomeProprio = n.trim().slice(0, 40);
+    termDesenharAbas();
+}
+function termFonte(d) {
+    TERMS.fonte = Math.min(22, Math.max(9, TERMS.fonte + d));
+    try { localStorage.termFonte = TERMS.fonte; } catch { }
+    termAplicarVisual(); TERMS.lista.forEach(termTamanho);
+}
+function termLado() {
+    TERMS.lado = !TERMS.lado;
+    try { localStorage.termLado = TERMS.lado ? '1' : '0'; } catch { }
+    termAplicarVisual(); setTimeout(() => TERMS.lista.forEach(termTamanho), 50);
+}
+async function termCopiar() {
+    const t = termAtual(); if (!t) return;
+    try { await navigator.clipboard.writeText(semCor(t.texto)); termAviso(t, 'Texto copiado.', false); }
+    catch { termAviso(t, 'O navegador não deixou copiar (precisa de HTTPS ou localhost). Selecione o texto e use Ctrl+C.', true); }
+}
+function termSalvar() {
+    const t = termAtual(); if (!t) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([semCor(t.texto)], { type: 'text/plain;charset=utf-8' }));
+    a.download = `terminal-${termTitulo(t).replace(/[^\w.-]+/g, '_')}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`;
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function termDuplicar() {
+    const t = termAtual(); if (!t) return;
+    abrirTerminal({ tipo: t.tipo, id: t.cid, nome: t.nome, pasta: t.pasta });
+}
+// lista os containers ligados para escolher qual terminal abrir
+async function termEscolherContainer(b) {
+    const velho = document.getElementById('term-menu'); if (velho) { velho.remove(); return; }
+    let l;
+    try { l = (await api('/api/containers')).filter(c => c.estado === 'running'); }
+    catch (e) { if (e) alert(e.message); return; }
+    const m = document.createElement('div');
+    m.id = 'term-menu'; m.className = 'term-menu';
+    m.innerHTML = l.length ? l.map(c => `<button onclick="document.getElementById('term-menu').remove();abrirTerminal({ tipo: 'container', id: ${q(c.id)}, nome: ${q(c.nome)} })">${esc(c.nome)} <span class="mu">${esc(c.imagem)}</span></button>`).join('')
+        : '<div class="mu" style="padding:8px 10px;">Nenhum container ligado.</div>';
+    b.parentNode.appendChild(m);
+    setTimeout(() => document.addEventListener('click', function fora(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('click', fora); } }), 0);
+}
+// botao "Terminal" da aba Containers: abre uma aba nova no Terminal
+function modalTerminal(id, nome) { abrirTerminal({ tipo: 'container', id, nome }); }
+
+// cria um terminal novo (aba + painel) e conecta
+function abrirTerminal(o) {
+    termRaiz();
+    const t = { id: ++TERMS.seq, tipo: o.tipo, cid: o.id, nome: o.nome, pasta: o.pasta || '', texto: '', pos: 0, estado: 'conectando', sock: null, pendente: null };
+    t.sistema = t.tipo !== 'container';
+    t.hist = TERMS.hist[t.tipo] = TERMS.hist[t.tipo] || [];   // historico compartilhado entre terminais do mesmo tipo (so na memoria)
+    const p = document.createElement('div');
+    p.className = 'term-painel';
+    p.innerHTML = `
+        <div class="term-painel-topo"><span class="term-painel-titulo"></span><button class="term-x" title="Fechar este terminal" aria-label="Fechar">✕</button></div>
+        <pre class="log terminal"></pre>
+        <div class="term-linha"><span class="term-prompt">›</span>
+            <textarea class="tm-in" rows="1" autocomplete="off" autocapitalize="off" spellcheck="false" disabled
+                placeholder="Comando e Enter (Shift+Enter = nova linha, ↑ ↓ = histórico, Tab = completar)"></textarea>
+            <input class="tm-senha" type="password" autocomplete="new-password" placeholder="Sua senha do NervOS e Enter" style="display:none;">
+        </div>
+        <div class="tm-aviso mu">Conectando…</div>`;
+    t.el = { painel: p, pre: p.querySelector('pre'), in: p.querySelector('.tm-in'), senha: p.querySelector('.tm-senha'), aviso: p.querySelector('.tm-aviso'), titulo: p.querySelector('.term-painel-titulo') };
+    p.querySelector('.term-x').onclick = () => fecharTerminal(t.id);
+    p.addEventListener('mousedown', () => { if (TERMS.ativo !== t.id) termAtivar(t.id, false); });
+    // clicar no texto (sem selecionar nada) foca o campo de comando
+    t.el.pre.addEventListener('mouseup', () => { if (!String(getSelection())) (t.senha ? t.el.senha : t.el.in).focus(); });
+    t.el.in.addEventListener('keydown', e => termTecla(t, e));
+    t.el.in.addEventListener('input', () => termAjustarAltura(t));
+    t.el.senha.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || !t.sock || t.sock.readyState !== 1) return;
+        e.preventDefault();   // a senha nao vai para o historico nem para a tela
+        t.sock.send(JSON.stringify({ t: 'senha', d: t.el.senha.value })); t.el.senha.value = ''; t.el.senha.disabled = true;
     });
+    TERMS.raiz.querySelector('#term-paineis').appendChild(p);
+    TERMS.lista.push(t);
+    termConectar(t);
+    if (aba !== 'terminal') ir('terminal');
+    termAtivar(t.id);
+    return t;
 }
-window.addEventListener('resize', () => { clearTimeout(window.TERM_RESIZE); window.TERM_RESIZE = setTimeout(termTamanho, 200); });
+function termAjustarAltura(t) { const i = t.el.in; i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight, 160) + 'px'; }
+function termModoSenha(t, liga, msg, erro) {
+    t.senha = liga;
+    t.el.senha.style.display = liga ? '' : 'none';
+    t.el.in.style.display = liga ? 'none' : '';
+    const i = liga ? t.el.senha : t.el.in;
+    i.disabled = false; if (t.id === TERMS.ativo) i.focus();
+    termAviso(t, msg || '', erro);
+    termEstado(t, liga ? 'senha' : 'pronto');
+}
+function termConectar(t) {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const caminho = t.tipo === 'container' ? `/api/containers/${encodeURIComponent(t.cid)}/terminal?`
+        : `/api/sistema/terminal?shell=${encodeURIComponent(t.tipo)}${t.pasta ? '&pasta=' + encodeURIComponent(t.pasta) : ''}&`;
+    const sock = t.sock = new WebSocket(`${proto}://${location.host}${caminho}token=${encodeURIComponent(T)}`);
+    t.terminou = false; t.mediu = false; t.ciclo = null;
+    termEstado(t, 'conectando');
+    sock.onopen = () => {
+        if (t.sistema) return;   // o do Windows ainda pede a senha
+        termAviso(t, '', false); termEstado(t, 'pronto');
+        t.el.in.disabled = false; if (t.id === TERMS.ativo) t.el.in.focus();
+        termTamanho(t);
+    };
+    sock.onmessage = e => {
+        if (t.sock !== sock) return;
+        let m; try { m = JSON.parse(e.data); } catch { return; }
+        if (m.t === 'saida') { if (!t.mediu && !t.sistema) { t.mediu = true; termTamanho(t); } termEscrever(t, m.d); }
+        else if (m.t === 'senha') termModoSenha(t, true, m.d);
+        else if (m.t === 'senha-errada') termModoSenha(t, true, m.d, true);
+        else if (m.t === 'pronto') termModoSenha(t, false, 'Cuidado: os comandos rodam direto no Windows. Programas que abrem janela ou tela cheia não funcionam aqui.');
+        else if (m.t === 'pasta') { t.pasta = m.d; termDesenharAbas(); }
+        else if (m.t === 'completar') termCompletar(t, m.d);
+        else if (m.t === 'erro' || m.t === 'fim') { t.terminou = true; termFim(t, m.d, m.t === 'erro'); }
+    };
+    sock.onclose = () => { if (t.sock === sock && !t.terminou) termFim(t, 'Conexão encerrada.', false); };
+}
+function termFim(t, msg, erro) {
+    t.el.in.disabled = true; t.el.senha.disabled = true;
+    termAviso(t, msg, erro, true);
+    termEstado(t, 'fechado');
+}
+function termReabrir(id) {
+    const t = termDe(id); if (!t) return;
+    try { t.sock.close(); } catch { }
+    termEscrever(t, '\n\x1b[2m──── reaberto ────\x1b[0m\n');
+    termModoSenha(t, false); t.el.in.disabled = true;
+    termAviso(t, 'Conectando…', false);
+    termConectar(t);
+}
+function fecharTerminal(id) {
+    if (id == null) return;
+    const i = TERMS.lista.findIndex(t => t.id === id); if (i < 0) return;
+    const t = TERMS.lista[i];
+    t.terminou = true;
+    try { t.sock.close(); } catch { }
+    t.el.painel.remove();
+    TERMS.lista.splice(i, 1);
+    if (TERMS.ativo === id) { const p = TERMS.lista[Math.min(i, TERMS.lista.length - 1)]; TERMS.ativo = p ? p.id : null; }
+    termDesenharAbas();
+    if (TERMS.ativo) termAtivar(TERMS.ativo);
+}
+
+function termTecla(t, e) {
+    if (e.isComposing) return;
+    const i = t.el.in;
+    if (e.key !== 'Tab' && e.key !== 'Shift') t.ciclo = null;   // digitou outra coisa: o proximo Tab pergunta de novo
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        const v = i.value;
+        // cls/clear: no Windows nao ha console de verdade do outro lado (sem TTY), entao limpa so a tela aqui
+        if (t.sistema && /^(cls|clear|clear-host)$/i.test(v.trim())) { termLimpar(t); i.value = ''; termAjustarAltura(t); return; }
+        if (v.trim() && t.hist[t.hist.length - 1] !== v) { t.hist.push(v); if (t.hist.length > 300) t.hist.shift(); }
+        t.pos = t.hist.length;
+        termEnviar(v + '\r', t); i.value = ''; termAjustarAltura(t);
+    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !i.value.includes('\n')) {
+        e.preventDefault();
+        t.pos = Math.max(0, Math.min(t.hist.length, t.pos + (e.key === 'ArrowUp' ? -1 : 1)));
+        i.value = t.hist[t.pos] || ''; termAjustarAltura(t);
+    } else if (e.ctrlKey && !e.altKey && !e.shiftKey && ['c', 'd', 'l'].includes(e.key.toLowerCase()) && !(e.key.toLowerCase() === 'c' && i.selectionStart !== i.selectionEnd)) {
+        e.preventDefault();
+        if (e.key.toLowerCase() === 'l') termLimpar(t); else termEnviar(e.key.toLowerCase() === 'c' ? '\x03' : '\x04', t);
+    } else if (e.key === 'Tab') {
+        e.preventDefault();
+        if (!t.sistema) { termEnviar(i.value + '\t', t); i.value = ''; }
+        else if (t.ciclo && i.value === t.ciclo.valor) {   // Tab de novo: proxima opcao (Shift+Tab volta), como no PowerShell
+            const c = t.ciclo, n = c.lista.length;
+            c.pos = (c.pos + (e.shiftKey ? n - 1 : 1)) % n;
+            i.value = c.valor = c.antes + c.lista[c.pos];
+        } else if (t.sock.readyState === 1) { t.pedido = i.value; t.sock.send(JSON.stringify({ t: 'completar', d: i.value })); }
+    }
+}
+// resultado do autocompletar do terminal do Windows: preenche a 1a opção; com várias, mostra a lista e o Tab seguinte passa para a próxima
+function termCompletar(t, r) {
+    const i = t.el.in; if (i.value !== t.pedido) return;   // digitou outra coisa enquanto a resposta vinha
+    const lista = (r && r.sugestoes) || [];
+    if (!lista.length) return;
+    i.value = r.antes + lista[0];
+    i.setSelectionRange(i.value.length, i.value.length);
+    t.ciclo = lista.length > 1 ? { antes: r.antes, lista, pos: 0, valor: i.value } : null;
+    if (lista.length > 1) termEscrever(t, '\n\x1b[2m' + lista.join('   ') + '\x1b[0m\n');
+}
+window.addEventListener('resize', () => { clearTimeout(window.TERM_RESIZE); window.TERM_RESIZE = setTimeout(() => TERMS.lista.forEach(termTamanho), 200); });
+// Alt+1..9 troca de terminal (so com a aba Terminal na tela)
+document.addEventListener('keydown', e => {
+    if (aba !== 'terminal' || !e.altKey || e.ctrlKey || !/^[1-9]$/.test(e.key)) return;
+    const t = TERMS.lista[Number(e.key) - 1]; if (t) { e.preventDefault(); termAtivar(t.id); }
+});
+
+async function abaTerminal() {
+    const r = termRaiz();
+    if (r.parentNode !== $('#m')) {
+        $('#m').innerHTML = '';
+        $('#m').appendChild(r);
+        TERMS.lista.forEach(t => { t.el.pre.scrollTop = t.el.pre.scrollHeight; });
+    }
+    termDesenharAbas();
+    // primeira vez: ja abre um terminal do tipo que a pessoa pode usar
+    if (!TERMS.lista.length && !TERMS.abriuSozinho) {
+        TERMS.abriuSozinho = true;
+        if (pode('sistema.terminal')) abrirTerminal({ tipo: 'powershell' });
+    } else if (TERMS.ativo) termAtivar(TERMS.ativo);
+}
 
 async function logs(id) {
     modalLogs(String(id).slice(0, 12), () => api(`/api/containers/${id}/logs`), `/api/containers/${id}/logs/ao-vivo`);
@@ -888,18 +1285,71 @@ window.addEventListener('resize', () => {
 });
 const FASES = { baixando: 'baixando imagem', criando: 'criando container', iniciando: 'iniciando', concluido: 'instalado ✔', erro: 'falhou' };
 
+const logoApp = a => a.logo ? `<img src="${esc(a.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'app-sem-logo',textContent:'📦'}))">` : '<div class="app-sem-logo">📦</div>';
+// o card inteiro abre os detalhes; o botao Instalar vai direto para a instalacao
 const cardApp = a => `
-    <div class="card app-card">
+    <div class="card app-card clicavel" tabindex="0" role="button" title="Ver detalhes de ${esc(a.nome)}" onclick="detalhesApp(${q(a.chave)})" onkeydown="if((event.key==='Enter'||event.key===' ')&&event.target===this){event.preventDefault();detalhesApp(${q(a.chave)})}">
         <div class="app-topo">
-            ${a.logo ? `<img src="${esc(a.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'app-sem-logo',textContent:'📦'}))">` : '<div class="app-sem-logo">📦</div>'}
+            ${logoApp(a)}
             <div style="min-width:0;"><h3>${esc(a.nome)}</h3><span class="tag" style="margin:0;">${esc(LOJA.bibs[a.biblioteca] || a.biblioteca)}</span></div>
         </div>
         <div class="mu app-desc">${esc(a.desc || 'Sem descrição.')}</div>
         <div class="acoes">
             ${a.instalado ? '<span class="status-pill" style="margin:0;">instalado</span>' : ''}
-            <button class="btn ${a.instalado ? '' : 'p'}" onclick="modalInstalar(${q(a.chave)})">${a.instalado ? 'Instalar outra cópia' : 'Instalar'}</button>
+            <button class="btn ${a.instalado ? '' : 'p'}" onclick="event.stopPropagation();modalInstalar(${q(a.chave)})">${a.instalado ? 'Instalar outra cópia' : 'Instalar'}</button>
+            <span class="mu app-mais">Detalhes →</span>
         </div>
     </div>`;
+
+// ---- detalhes de um app da loja: descricao completa, notas e o que ele precisa ----
+function fecharDetalhesApp() { const m = document.getElementById('app-modal'); if (m) m.remove(); }
+// pagina do Docker Hub (so para imagens de la: sem dominio de outro registro na frente)
+const linkHub = img => {
+    const sem = String(img || '').split('@')[0].replace(/:[^/]*$/, ''), partes = sem.split('/');
+    if (partes.length > 1 && /[.:]|^localhost$/.test(partes[0])) return '';
+    return partes.length === 1 ? `https://hub.docker.com/_/${encodeURIComponent(sem)}` : `https://hub.docker.com/r/${partes.map(encodeURIComponent).join('/')}`;
+};
+async function detalhesApp(chave) {
+    let a;
+    try { a = await api('/api/catalogo/app?chave=' + encodeURIComponent(chave)); } catch (e) { if (e) alert(e.message); return; }
+    const instalado = !!((LOJA.itens || []).find(x => x.chave === chave) || {}).instalado;
+    const hub = linkHub(a.imagem), envVis = a.env.filter(e => !e.fixo);
+    const portas = a.rede === 'host' ? '<span class="mu">usa a rede do host (portas não são mapeadas)</span>'
+        : a.portas.length ? a.portas.map(p => `<code>${p.qtd > 1 ? `${p.host}-${p.host + p.qtd - 1}` : p.host}</code> <span class="mu">→ ${p.container}${p.qtd > 1 ? `-${p.container + p.qtd - 1}` : ''}/${p.proto}</span>`).join('<br>') : '<span class="mu">nenhuma</span>';
+    const web = a.web ? a.web.split(',').map(x => { const [p, e] = x.split(':'); return `${e || 'http'}://${location.hostname}:${p}`; }) : [];
+    fecharDetalhesApp();
+    const bg = document.createElement('div');
+    bg.id = 'app-modal';
+    bg.className = 'modal-bg';
+    bg.addEventListener('mousedown', e => { if (e.target === bg) fecharDetalhesApp(); });
+    bg.innerHTML = `
+        <div class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="ad-titulo">
+            <div class="modal-h">
+                <div class="app-topo app-det-topo">${logoApp(a)}<div style="min-width:0;"><h3 id="ad-titulo">${esc(a.nome)}</h3>
+                    <div class="app-det-tags"><span class="tag">${esc(LOJA.bibs[a.biblioteca] || a.biblioteca)}</span>${(a.categorias || []).map(c => `<span class="tag">${esc(c)}</span>`).join('')}${instalado ? '<span class="status-pill" style="margin:0 0 0 6px;">instalado</span>' : ''}</div></div></div>
+                <button class="btn" style="margin:0;" onclick="fecharDetalhesApp()" title="Fechar">✕</button>
+            </div>
+            <div class="modal-b">
+                <div class="app-det-desc">${esc(a.sobre || a.desc || 'Este app não tem descrição.')}</div>
+                ${a.nota ? `<div class="sec">Notas do autor</div><div class="mu app-det-desc">${esc(a.nota)}</div>` : ''}
+                ${a.privilegiado ? '<p class="aviso-txt">⚠ Pede <b>modo privilegiado</b>: o container tem acesso total à máquina virtual do Docker.</p>' : ''}
+                <div class="sec">Detalhes técnicos</div>
+                <dl class="app-det-info">
+                    <dt>Imagem</dt><dd><code>${esc(a.imagem)}</code>${hub ? ` · <a class="link" href="${esc(hub)}" target="_blank" rel="noopener noreferrer">ver no Docker Hub ↗</a>` : ''}</dd>
+                    <dt>Portas</dt><dd>${portas}</dd>
+                    ${web.length ? `<dt>Endereço</dt><dd>${web.map(u => `<code>${esc(u)}</code>`).join('<br>')} <span class="mu">depois de instalado</span></dd>` : ''}
+                    <dt>Dados</dt><dd>${a.volumes.length ? a.volumes.map(v => `<code>${esc(v.container)}</code>${v.somenteLeitura ? ' <span class="mu">(leitura)</span>' : ''}`).join('<br>') : '<span class="mu">não guarda dados em volume</span>'}</dd>
+                    ${envVis.length ? `<dt>Configurações</dt><dd>${envVis.map(e => `<span title="${esc(e.ajuda || e.nome)}">${esc(e.rotulo)}</span>`).join(', ')} <span class="mu">(preenchidas na instalação)</span></dd>` : ''}
+                </dl>
+            </div>
+            <div class="modal-f" style="display:flex;justify-content:flex-end;gap:8px;">
+                <button class="btn" style="margin:0;" onclick="fecharDetalhesApp()">Fechar</button>
+                <button class="btn p" style="margin:0;" id="ad-instalar" onclick="fecharDetalhesApp();modalInstalar(${q(chave)})">${instalado ? 'Instalar outra cópia' : 'Instalar'}</button>
+            </div>
+        </div>`;
+    document.body.appendChild(bg);
+    $('#ad-instalar').focus();
+}
 
 // direcao: 1 = avancou (desliza da direita), -1 = voltou (desliza da esquerda)
 async function carregarLoja(direcao) {
@@ -909,7 +1359,7 @@ async function carregarLoja(direcao) {
         const j = await api('/api/catalogo?' + new URLSearchParams({ q: LOJA.q, cat: LOJA.cat, bib: LOJA.bib, pag: LOJA.pag, por: LOJA.por }));
         if (aba !== 'loja' || !$('#lj-lista')) return;
         LOJA.bibs = Object.fromEntries(j.bibliotecas.map(b => [b.id, b.nome]));
-        LOJA.pag = j.pagina; LOJA.paginas = j.paginas;
+        LOJA.pag = j.pagina; LOJA.paginas = j.paginas; LOJA.itens = j.itens;
         $('#lj-bib').innerHTML = '<option value="">Todas as bibliotecas</option>' + j.bibliotecas.map(b => `<option value="${esc(b.id)}" ${b.id === LOJA.bib ? 'selected' : ''}>${esc(b.nome)} (${b.total})</option>`).join('');
         const cats = j.categorias.some(c => c.nome === LOJA.cat) || !LOJA.cat ? j.categorias : [{ nome: LOJA.cat, n: 0 }, ...j.categorias];
         $('#lj-cat').innerHTML = '<option value="">Todas as categorias</option>' + cats.map(c => `<option value="${esc(c.nome)}" ${c.nome === LOJA.cat ? 'selected' : ''}>${esc(c.nome)} (${c.n})</option>`).join('');
@@ -942,7 +1392,7 @@ async function modalInstalar(chave) {
     modalConfirmar('Instalar ' + a.nome, `
         <div data-aviso-docker>${avisoDocker(DOCKER)}</div>
         <div class="mu" style="word-break:break-all;">Imagem: ${esc(a.imagem)}</div>
-        ${a.desc ? `<p class="mu">${esc(a.desc)}</p>` : ''}
+        ${a.desc ? `<p class="mu app-desc" title="A descrição completa fica nos detalhes do app">${esc(a.desc)}</p>` : ''}
         ${a.nota ? `<details class="nota"><summary>Notas do autor</summary><div class="mu">${esc(a.nota)}</div></details>` : ''}
         <label class="mu">Nome do container</label>
         <input id="in-nome" value="${esc(a.id)}" autocomplete="off">
@@ -956,7 +1406,8 @@ async function modalInstalar(chave) {
             ${e.opcoes ? `<select class="in-env" data-n="${esc(e.nome)}">${e.opcoes.map(o => `<option value="${esc(o.valor)}" ${o.valor === e.valor ? 'selected' : ''}>${esc(o.texto || o.valor)}</option>`).join('')}</select>`
                 : `<input class="in-env" data-n="${esc(e.nome)}" value="${esc(e.valor)}" autocomplete="off">`}`).join('')}` : ''}
         ${a.volumes.length ? `<div class="sec">Dados <span class="mu">vazio = volume do Docker (recomendado); ou uma pasta do PC, ex.: D:\\Midia</span></div>
-            <div class="form-grid">${a.volumes.map((v, i) => `<label class="mu">${esc(v.container)}${v.somenteLeitura ? ' (leitura)' : ''}</label><input class="in-vol" data-i="${i}" placeholder="volume do Docker">`).join('')}</div>` : ''}
+            <div class="form-grid">${a.volumes.map((v, i) => `<label class="mu">${esc(v.container)}${v.somenteLeitura ? ' (leitura)' : ''}</label>
+                <div class="vol-campo"><input class="in-vol" data-i="${i}" placeholder="volume do Docker" autocomplete="off"><button type="button" class="btn" onclick="escolherPastaVolume(${i})" title="Escolher uma pasta do PC">📁 Selecionar</button></div>`).join('')}</div>` : ''}
         ${a.privilegiado ? '<label class="check aviso"><input id="in-priv" type="checkbox"> <span>Este app pede <b>modo privilegiado</b> (acesso total à máquina virtual do Docker). Entendo o risco.</span></label>' : ''}`,
         'Instalar', async () => {
             const portas = a.portas.map(p => p.host), env = {}, volumes = [];
@@ -1083,7 +1534,7 @@ function fecharSelectorApps() {
     if (m) m.remove();
 }
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.getElementById('confirm-modal')) return fecharConfirmar(); fecharBibliotecas(); fecharSelectorApps(); fecharModalLogs(); fecharLixeira(); fecharRecursos(); fecharTerminal(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.getElementById('dest-modal')) return fecharDestino(); if (document.getElementById('confirm-modal')) return fecharConfirmar(); fecharBibliotecas(); fecharSelectorApps(); fecharModalLogs(); fecharLixeira(); fecharRecursos(); fecharDestino(); fecharDetalhesApp(); } });
 
 async function navegarApps(p) {
     try {
@@ -1243,7 +1694,7 @@ function encerrarProc(pid, nome) {
 // ---- modal de confirmação / formulário (substitui o confirm() do navegador) ----
 function fecharConfirmar() {
     const m = document.getElementById('confirm-modal');
-    if (m) m.remove();
+    if (m) { m.remove(); if (m.aoFechar) m.aoFechar(); }   // aoFechar: quem espera a resposta fica sabendo que foi cancelado
 }
 
 function modalConfirmar(titulo, corpo, rotulo, acao, classe = 'modal-sm') {
@@ -1308,10 +1759,13 @@ function modalUsuario(usuario) {
         <input id="us-senha" type="password" autocomplete="new-password">
         ${eu ? '' : `<label class="check"><input id="us-trocar" type="checkbox" checked> ${u ? 'Se trocar a senha: pedir para a pessoa criar a dela no próximo acesso' : 'Pedir para a pessoa criar a própria senha no primeiro acesso'}</label>`}
         <label class="check"><input id="us-ativo" type="checkbox" ${!u || u.ativo ? 'checked' : ''} ${eu ? 'disabled' : ''}> Conta ativa (pode entrar no painel)</label>
+        ${ME.perfil && ME.perfil.id === 'admin' ? `<label class="check"><input id="us-terminal" type="checkbox" ${u && (u.permissoesExtra || []).includes('sistema.terminal') ? 'checked' : ''}> Pode abrir o terminal do Windows do servidor, mesmo sem ser Administrador <span class="tag" title="Dá controle total do servidor">sensível</span></label>` : ''}
         ${eu ? '<div class="mu">Esta é a sua conta: se tirar seu próprio acesso de administrador, você perde esta tela.</div>' : ''}`,
         'Salvar', async () => {
             const corpo = { perfil: $('#us-perfil').value, ativo: $('#us-ativo').checked, trocarSenha: !!($('#us-trocar') || {}).checked };
             if ($('#us-senha').value) corpo.senha = $('#us-senha').value;
+            // so o checkbox do terminal e exposto aqui, entao a lista de permissoesExtra tem so esse 1 item hoje
+            if (ME.perfil && ME.perfil.id === 'admin') corpo.permissoesExtra = $('#us-terminal').checked ? ['sistema.terminal'] : [];
             if (u) await api('/api/usuarios/' + encodeURIComponent(u.usuario), { method: 'PUT', body: JSON.stringify(corpo) });
             else await api('/api/usuarios', { method: 'POST', body: JSON.stringify({ ...corpo, usuario: $('#us-nome').value, senha: $('#us-senha').value }) });
             if (eu) await atualizarSessao(); else render();
@@ -1460,10 +1914,6 @@ async function modalSistema() {
         <div class="sec">Estado lembrado <span class="mu">o que você deixou ligado volta ligado; o que deixou desligado continua desligado</span></div>
         <div class="mu" style="margin-bottom:4px;">Apps do sistema</div><div>${lista(s.apps)}</div>
         <div class="mu" style="margin:8px 0 4px;">Containers (alterados pelo NervOS)</div><div>${lista(s.containers)}</div>
-        ${ME.perfil && ME.perfil.id === 'admin' && (s.shells || []).length ? `
-        <div class="sec">Terminal do Windows <span class="mu">só Administrador · pede a sua senha de novo</span></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">${s.shells.map(sh => `<button class="btn" style="margin:0;" onclick="terminalWindows(${q(sh.id)}, ${q(sh.nome)})">${esc(sh.nome)}</button>`).join('')}</div>
-        <div class="mu">Comandos rodam no servidor com a conta que abriu o NervOS, sem passar pelas proteções do painel. Use só quando precisar.</div>` : ''}
         ${ME.perfil && ME.perfil.id === 'admin' ? `
         <div class="sec">Configuração do NervOS <span class="mu">usuários, perfis, projetos, bibliotecas, tarefas e ajustes num arquivo só</span></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -1472,6 +1922,15 @@ async function modalSistema() {
         </div>
         <div class="mu">Use para migrar de máquina ou depois de formatar. O arquivo tem os hashes das senhas: guarde em lugar seguro. Não leva as sessões, os gráficos nem o registro de atividades.</div>` : ''}`,
         'Reiniciar NervOS', reiniciarNervos, 'modal-md');
+    // Parar NervOS fica no rodape, entre Cancelar e Reiniciar (tem confirmacao propria)
+    const parar = document.createElement('button');
+    parar.className = 'btn d';
+    parar.style.margin = '0';
+    parar.textContent = 'Parar NervOS';
+    if (s.modo === 'pm2') { parar.disabled = true; parar.title = 'Rodando pelo pm2: use "pm2 stop" no servidor'; }
+    else parar.onclick = () => confirmarPararNervos(!!s.iniciaComWindows);
+    const ok = $('#cf-ok');
+    if (ok) ok.before(parar);
 }
 
 // ---- backup / restauracao da configuracao (so o perfil Administrador) ----
@@ -1558,6 +2017,35 @@ async function reiniciarNervos() {
     const antes = (await api('/api/sistema')).iniciadoEm;
     await api('/api/sistema/reiniciar', { method: 'POST' });
     esperarNervos('Reiniciando o NervOS…', antes);
+}
+
+// parar e diferente de reiniciar: ninguem consegue religar pelo painel, entao pede confirmacao
+function confirmarPararNervos(comWindows) {
+    modalConfirmar('Parar o NervOS', `
+        <p>Tem certeza que quer <b>parar o NervOS</b>?</p>
+        <ul class="mu" style="margin:0 0 8px;padding-left:18px;">
+            <li>O painel sai do ar para todos os usuários.</li>
+            <li>Os apps do sistema (aba Projetos) param junto; os containers Docker continuam rodando.</li>
+            <li>Tarefas agendadas não rodam enquanto ele estiver parado.</li>
+            <li><b>Não dá para ligar de novo pelo painel</b>: é preciso abrir o <code>iniciar.bat</code> no servidor${comWindows ? ' (ou reiniciar o Windows, já que ele abre com o Windows)' : ''}.</li>
+        </ul>`,
+        'Sim, parar o NervOS', async () => {
+            await api('/api/sistema/parar', { method: 'POST' });
+            nervosParado();
+        });
+    const ok = $('#cf-ok');
+    if (ok) { ok.classList.remove('p'); ok.classList.add('d'); }
+    const voltar = document.querySelector('#confirm-modal .modal-f .btn:not(.d)');
+    if (voltar) { voltar.textContent = 'Voltar'; voltar.onclick = () => modalSistema(); voltar.focus(); }   // foco no Voltar: Enter nao para sem querer
+}
+
+function nervosParado() {
+    fecharConfirmar();
+    clearInterval(timer);
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="modal modal-sm"><div class="modal-b" style="text-align:center;"><h3>NervOS parado</h3><div class="mu">O painel foi desligado. Para ligar de novo, abra o <code>iniciar.bat</code> no servidor e depois atualize esta página.</div></div></div>`;
+    document.body.appendChild(bg);
 }
 
 async function mudarPorta(padrao) {
@@ -1685,7 +2173,6 @@ function modalLogs(titulo, carregar, aoVivo) {
 let AR = '';
 // junta pasta + nome com o separador que o proprio caminho usa (\\ no Windows, / nos outros)
 const sepd = d => d + (/[\\/]$/.test(d) ? '' : d.includes('\\') ? '\\' : '/');
-const post = (u, b) => api(u, { method: 'POST', body: JSON.stringify(b) }).then(() => V.arquivos(AR)).catch(e => e && alert(e.message));
 
 // ---- arquivos: tamanho legivel, envio com progresso (arrastar e soltar), .zip e pre-visualizacao ----
 const tamanho = b => b == null ? '' : b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : b < 1073741824 ? `${(b / 1048576).toFixed(1)} MB` : `${(b / 1073741824).toFixed(2)} GB`;
@@ -1811,27 +2298,398 @@ function baixar(f) {
     location.href = '/api/download?token=' + encodeURIComponent(T) + '&p=' + encodeURIComponent(f);
 }
 
+// ---- gerenciador: selecao, ordenacao, recortar/copiar/colar, mover para, arrastar para uma pasta ----
+let AR_RAIZ = '', AR_ITENS = [], AR_VIS = [], AR_ULTIMO = null;
+const AR_SEL = new Set();                              // caminhos marcados na pasta aberta
+const AR_VISTA = { q: '', ord: 'nome', inv: false };   // filtro e ordenacao da lista
+let AREA = null;                                       // "area de transferencia": { modo: 'mover' | 'copiar', itens, de }
+const nomeArq = f => f.split(/[\\/]/).filter(Boolean).pop() || f;
+const paiArq = f => f.slice(0, f.length - nomeArq(f).length);
+// compara caminhos do Windows: sem barra no fim e sem diferenca de maiusculas
+const normArq = f => f.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+const NOME_INVALIDO = /[\\/:*?"<>|]/;
+
+// caminho clicavel: so a partir da pasta liberada (acima dela o servidor recusa)
+function trilhaArq(caminho, raiz, fn, alvo) {
+    if (!caminho) return `<span class="atual">💽 Discos e pastas</span>`;
+    const base = raiz && normArq(caminho).startsWith(normArq(raiz)) ? raiz : caminho;
+    const sep = caminho.includes('\\') ? '\\' : '/';
+    const resto = caminho.slice(base.length).split(/[\\/]/).filter(Boolean);
+    const partes = [{ nome: base.replace(/[\\/]+$/, '') || base, p: base }];
+    resto.forEach((n, i) => partes.push({ nome: n, p: sepd(base) + resto.slice(0, i + 1).join(sep) }));
+    const solta = p => alvo ? ` ondragover="sobrePastaArq(event, ${q(p)})" ondragleave="this.classList.remove('alvo')" ondrop="soltarArq(event, ${q(p)})"` : '';
+    return `<a onclick="${fn}('')" title="Discos e pastas liberados">💽</a><span class="sep">›</span>`
+        + partes.map((x, i) => i === partes.length - 1 ? `<span class="atual"${solta(x.p)}>${esc(x.nome)}</span>` : `<a onclick="${fn}(${q(x.p)})"${solta(x.p)}>${esc(x.nome)}</a><span class="sep">›</span>`).join('');
+}
+
+function ordenarArq(k) {
+    AR_VISTA.inv = AR_VISTA.ord === k ? !AR_VISTA.inv : k !== 'nome';   // tamanho e data: maiores/mais novos primeiro
+    AR_VISTA.ord = k;
+    V.arquivos(AR);
+}
+
+const iconeArq = i => i.pasta ? '📁' : EXT_IMAGEM.test(i.nome) ? '🖼️' : EXT_TEXTO.test(i.nome) ? '📃' : '📄';
+const dataArq = t => t ? new Date(t).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '';
+
+function desenharArquivos() {
+    const el = $('#arq-lista'); if (!el) return;
+    const ed = pode('arquivos.editar'), ap = pode('arquivos.apagar');
+    const termo = AR_VISTA.q.trim().toLowerCase(), { ord, inv } = AR_VISTA;
+    const cmp = { nome: (a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true }), tam: (a, b) => a.tam - b.tam, mod: (a, b) => a.mod - b.mod }[ord];
+    AR_VIS = AR_ITENS.filter(i => !termo || i.nome.toLowerCase().includes(termo))
+        .sort((a, b) => b.pasta - a.pasta || (inv ? -1 : 1) * cmp(a, b) || a.nome.localeCompare(b.nome));   // pastas sempre primeiro
+    const cortados = AREA && AREA.modo === 'mover' ? new Set(AREA.itens) : null;
+    el.innerHTML = AR_VIS.map((i, n) => {
+        const pasta = i.pasta ? ` ondragover="sobrePastaArq(event, ${q(i.caminho)})" ondragleave="this.classList.remove('alvo')" ondrop="soltarArq(event, ${q(i.caminho)})"` : '';
+        const marcado = AR_SEL.has(i.caminho);
+        return `<div class="row arq-item${marcado ? ' sel' : ''}${cortados && cortados.has(i.caminho) ? ' cortado' : ''}" onclick="cliqueArq(event, ${n})" oncontextmenu="menuArq(event, ${n})"${ed ? ` draggable="true" ondragstart="arrastarArq(event, ${n})"` : ''}${pasta}>
+            <input type="checkbox" class="arq-check" ${marcado ? 'checked' : ''} onclick="event.stopPropagation();marcarArq(event, ${n})" aria-label="Selecionar ${esc(i.nome)}">
+            <span class="arq-nome" title="${esc(i.nome)}"><span class="arq-ico">${iconeArq(i)}</span>${esc(i.nome)}</span>
+            <span class="mu arq-tam">${i.pasta ? '' : tamanho(i.tam)}</span>
+            <span class="mu arq-data">${dataArq(i.mod)}</span>
+            <button class="arq-mais" title="Opções" aria-label="Opções de ${esc(i.nome)}" onclick="event.stopPropagation();menuArq(event, ${n})">⋯</button>
+        </div>`;
+    }).join('') || (AR_ITENS.length ? '<div class="arq-vazio mu">Nenhum item corresponde ao filtro.</div>'
+        : `<div class="arq-vazio"><div class="arq-vazio-ico">📂</div><b>Esta pasta está vazia</b>${ed ? '<div class="mu">Arraste arquivos para cá ou use ⬆ Enviar.</div>' : ''}</div>`);
+    // rodape, "selecionar tudo" e a barra de selecao
+    const pastas = AR_ITENS.filter(i => i.pasta).length, arqs = AR_ITENS.length - pastas, total = AR_ITENS.reduce((s, i) => s + (i.pasta ? 0 : i.tam), 0);
+    const n = $('#arq-n'); if (n) n.textContent = `${pastas} pasta${pastas === 1 ? '' : 's'} · ${arqs} arquivo${arqs === 1 ? '' : 's'} · ${tamanho(total) || '0 B'}${termo ? ` · ${AR_VIS.length} no filtro` : ''}`;
+    const todos = $('#arq-todos');
+    if (todos) { const m = AR_VIS.filter(i => AR_SEL.has(i.caminho)).length; todos.checked = !!m && m === AR_VIS.length; todos.indeterminate = !!m && m < AR_VIS.length; }
+    desenharBarrasArq();
+}
+
+// com algo marcado, a barra do topo vira a barra de selecao (as acoes sobre os itens marcados)
+function desenharBarrasArq() {
+    const arq = $('#arq'), el = $('#arq-sel'), area = $('#arq-area'); if (!arq || !el) return;
+    const ed = pode('arquivos.editar'), ap = pode('arquivos.apagar'), sel = AR_ITENS.filter(i => AR_SEL.has(i.caminho));
+    arq.classList.toggle('selecionando', sel.length > 0);
+    if (sel.length) {
+        const tam = sel.reduce((s, i) => s + (i.pasta ? 0 : i.tam), 0), um = sel.length === 1 ? sel[0] : null;
+        el.innerHTML = `<button class="btn arq-ic" onclick="selecionarTudoArq(false)" title="Limpar seleção (Esc)">✕</button>
+            <span class="arq-sel-n"><b>${sel.length} selecionado${sel.length === 1 ? '' : 's'}</b>${tam ? ` <span class="mu">· ${tamanho(tam)}</span>` : ''}</span>
+            <span class="arq-ferramentas">
+                ${um ? `<button class="btn" onclick="${um.pasta ? `baixarZip(${q(um.caminho)})` : `baixar(${q(um.caminho)})`}">⬇ Baixar</button>` : ''}
+                ${ed ? `<button class="btn" onclick="modalDestino('mover')">Mover para…</button><button class="btn" onclick="modalDestino('copiar')">Copiar para…</button>` : ''}
+                ${um && ed ? `<button class="btn" onclick="renomear(${q(um.caminho)})" title="F2">Renomear</button>` : ''}
+                ${ap ? '<button class="btn d" onclick="apagarSel()" title="Delete">🗑 Apagar</button>' : ''}
+            </span>`;
+    } else el.innerHTML = '';
+    // itens recortados/copiados (Ctrl+X / Ctrl+C) esperando o Colar
+    if (area) {
+        const n = AREA && ed ? AREA.itens.length : 0, mesma = n && AREA.modo === 'mover' && normArq(AREA.de) === normArq(AR);
+        area.innerHTML = n ? `<div class="arq-aviso"><span>📋 <b>${n} ${n === 1 ? 'item' : 'itens'}</b> ${AREA.modo === 'mover' ? 'recortado' : 'copiado'}${n === 1 ? '' : 's'} ${mesma ? '<span class="mu">· abra a pasta de destino para colar</span>' : `<span class="mu">de ${esc(nomeArq(AREA.de))}</span>`}</span>
+            ${mesma ? '' : '<button class="btn p" onclick="colarArq()" title="Ctrl+V">Colar aqui</button>'}<button class="btn arq-ic" onclick="AREA=null;desenharArquivos()" title="Cancelar">✕</button></div>` : '';
+    }
+}
+
+// clique: abre o item; com Ctrl/Shift, ou se ja tem algo marcado, marca/desmarca
+function cliqueArq(e, n) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || AR_SEL.size) return marcarArq(e, n);
+    abrirItemArq(n);
+}
+// marca/desmarca; Shift marca o intervalo desde o ultimo marcado
+function marcarArq(e, n) {
+    const f = AR_VIS[n] && AR_VIS[n].caminho; if (!f) return;
+    const ult = AR_VIS.findIndex(i => i.caminho === AR_ULTIMO);
+    if (e.shiftKey && ult >= 0) AR_VIS.slice(Math.min(ult, n), Math.max(ult, n) + 1).forEach(i => AR_SEL.add(i.caminho));
+    else if (AR_SEL.has(f)) AR_SEL.delete(f); else AR_SEL.add(f);
+    AR_ULTIMO = f;
+    desenharArquivos();
+}
+function selecionarTudoArq(marcar) {
+    if (marcar) AR_VIS.forEach(i => AR_SEL.add(i.caminho)); else AR_SEL.clear();
+    desenharArquivos();
+}
+function abrirItemArq(n) {
+    const i = AR_VIS[n]; if (!i) return;
+    i.pasta ? V.arquivos(i.caminho) : abrirArquivo(i.caminho);
+}
+
+// ---- menu do botao direito (e do botao ⋯) ----
+function fecharMenuArq() { const m = document.getElementById('arq-menu'); if (m) m.remove(); }
+// itens sobre os quais o menu age: o item clicado, ou toda a selecao se ele estiver marcado
+let MENU_ALVO = [];
+function menuArq(e, n) {
+    const botao = e.target.closest('.arq-mais, .arq-menu-btn');
+    if (n === null && !botao && e.target.closest('input, textarea, select, button, .btn, .arq-item')) return;   // campos e botoes: menu normal do navegador
+    e.preventDefault(); e.stopPropagation();
+    fecharMenuArq();
+    const r = botao ? botao.getBoundingClientRect() : null;
+    const ed = pode('arquivos.editar'), ap = pode('arquivos.apagar'), i = n === null ? null : AR_VIS[n];
+    const op = [];   // [rotulo, acao, classe, atalho] ou '-'
+    if (i) {
+        MENU_ALVO = AR_SEL.has(i.caminho) ? [...AR_SEL] : [i.caminho];
+        const varios = MENU_ALVO.length > 1;
+        if (!varios) {
+            op.push([i.pasta ? 'Abrir' : 'Abrir / pré-visualizar', `abrirItemArq(${n})`]);
+            op.push(['Baixar' + (i.pasta ? ' (.zip)' : ''), i.pasta ? `baixarZip(${q(i.caminho)})` : `baixar(${q(i.caminho)})`]);
+            if (ed && !i.pasta && (EXT_TEXTO.test(i.nome) || !/\.[a-z0-9]{1,6}$/i.test(i.nome))) op.push(['Editar texto', `editar(${q(i.caminho)})`]);
+            if (ed) op.push(['Renomear', `renomear(${q(i.caminho)})`, '', 'F2']);
+            op.push('-');
+        }
+        if (ed) op.push(['Mover para…', "modalDestino('mover', MENU_ALVO)"], ['Copiar para…', "modalDestino('copiar', MENU_ALVO)"],
+            ['Recortar', "areaArq('mover', MENU_ALVO)", '', 'Ctrl+X'], ['Copiar', "areaArq('copiar', MENU_ALVO)", '', 'Ctrl+C'], '-');
+        if (ap) op.push([`Apagar${varios ? ` ${MENU_ALVO.length} itens` : ''}`, 'apagarSel(MENU_ALVO)', 'd', 'Del']);
+    } else {   // fundo da lista ou botao ⋯ da barra: acoes da pasta aberta
+        if (AREA && ed) op.push([`Colar ${AREA.itens.length} ${AREA.itens.length === 1 ? 'item' : 'itens'} aqui`, 'colarArq()', '', 'Ctrl+V'], '-');
+        if (ed) op.push(['Nova pasta', 'novaPasta()'], ['Enviar arquivos', "$('#arq input[type=file]').click()"], '-');
+        op.push(['Selecionar tudo', 'selecionarTudoArq(true)', '', 'Ctrl+A'], ['Baixar esta pasta (.zip)', 'baixarZip(AR)']);
+        if (ap) op.push(['Abrir a lixeira', 'modalLixeira()']);
+        op.push(['Atualizar', 'V.arquivos(AR)']);
+    }
+    while (op[0] === '-') op.shift();
+    while (op[op.length - 1] === '-') op.pop();
+    if (!op.length) return;
+    const m = document.createElement('div');
+    m.id = 'arq-menu'; m.className = 'menu-ctx'; m.setAttribute('role', 'menu');
+    m.innerHTML = op.map(o => o === '-' ? '<hr>' : `<button role="menuitem" class="${o[2] || ''}" onclick="fecharMenuArq();${o[1]}"><span>${esc(o[0])}</span>${o[3] ? `<kbd>${o[3]}</kbd>` : ''}</button>`).join('');
+    document.body.appendChild(m);
+    // abre no cursor (ou embaixo do botao ⋯) sem sair da tela
+    const x = r ? r.right - m.offsetWidth : e.clientX, y = r ? r.bottom + 2 : e.clientY;
+    m.style.left = Math.max(4, Math.min(x, innerWidth - m.offsetWidth - 4)) + 'px';
+    m.style.top = Math.max(4, Math.min(y, innerHeight - m.offsetHeight - 4)) + 'px';
+    m.querySelector('button').focus();
+}
+document.addEventListener('mousedown', e => { if (!e.target.closest('#arq-menu')) fecharMenuArq(); });
+window.addEventListener('scroll', fecharMenuArq, true);
+window.addEventListener('blur', fecharMenuArq);
+
+// atalhos de teclado na pasta aberta (fora de campos de texto e sem janela aberta)
+document.addEventListener('keydown', e => {
+    if (aba !== 'arquivos' || !$('#arq-lista') || document.querySelector('.modal-bg')) return;
+    const menu = document.getElementById('arq-menu');
+    if (menu) {   // setas navegam no menu aberto
+        const bs = [...menu.querySelectorAll('button')], i = bs.indexOf(document.activeElement);
+        if (e.key === 'Escape') fecharMenuArq();
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); bs[(i + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length].focus(); }
+        return;
+    }
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test((e.target || {}).tagName || '')) return;
+    const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), ed = pode('arquivos.editar');
+    if (ctrl && ['c', 'x'].includes(k) && String(window.getSelection())) return;   // texto selecionado na pagina: copia normal
+    if (ctrl && k === 'a') selecionarTudoArq(true);
+    else if (ctrl && k === 'x' && ed && AR_SEL.size) areaArq('mover');
+    else if (ctrl && k === 'c' && ed && AR_SEL.size) areaArq('copiar');
+    else if (ctrl && k === 'v' && ed && AREA) colarArq();
+    else if (e.key === 'Delete' && pode('arquivos.apagar') && AR_SEL.size) apagarSel();
+    else if (e.key === 'F2' && ed && AR_SEL.size === 1) renomear([...AR_SEL][0]);
+    else if (e.key === 'Escape' && AR_SEL.size) selecionarTudoArq(false);
+    else if (e.key === 'Enter' && AR_SEL.size === 1) { const n = AR_VIS.findIndex(i => AR_SEL.has(i.caminho)); if (n >= 0) abrirItemArq(n); }
+    else if (e.key === 'Backspace' && !ctrl) { const voltar = $('#arq .arq-normal .arq-ic'); if (voltar) voltar.click(); }
+    else return;
+    e.preventDefault();
+});
+
+// ---- recortar / copiar / colar ----
+function areaArq(modo, itens = [...AR_SEL]) {
+    itens = [...itens]; if (!itens.length) return;
+    AREA = { modo, itens, de: AR };
+    AR_SEL.clear();
+    desenharArquivos();
+}
+async function colarArq() {
+    if (!AREA || !AR) return;
+    const { modo, itens } = AREA;
+    if (await transferirArq(modo, itens, AR) && modo === 'mover') AREA = null;   // copiar: da para colar de novo em outra pasta
+    desenharArquivos();
+}
+
+// pergunta o que fazer com nomes repetidos; null = cancelou
+const perguntarConflito = (lista, modo) => new Promise(ok => {
+    modalConfirmar('Itens com o mesmo nome', `
+        <p>${lista.length === 1 ? 'Já existe um item' : `Já existem ${lista.length} itens`} com o mesmo nome no destino:</p>
+        <ul class="mu lista-curta">${lista.slice(0, 8).map(f => `<li>${esc(nomeArq(f))}</li>`).join('')}${lista.length > 8 ? `<li>e mais ${lista.length - 8}…</li>` : ''}</ul>
+        <label class="check"><input type="radio" name="cf-conf" value="renomear" checked> <span>Manter os dois: ${modo === 'mover' ? 'o item movido' : 'a cópia'} ganha um nome como <b>nome (2)</b></span></label>
+        <label class="check"><input type="radio" name="cf-conf" value="pular"> <span>Pular esses itens</span></label>`,
+        'Continuar', async () => ok(document.querySelector('#confirm-modal input[name=cf-conf]:checked').value));
+    document.getElementById('confirm-modal').aoFechar = () => ok(null);
+});
+
+// move/copia uma lista de caminhos para a pasta destino, um de cada vez, com progresso; true = tudo certo
+let TRANSFERINDO = false;
+async function transferirArq(modo, itens, destino) {
+    if (TRANSFERINDO) { alert('Espere terminar a operação em andamento.'); return false; }
+    const mesmaPasta = f => normArq(paiArq(f)) === normArq(destino);
+    const dentro = itens.filter(f => normArq(destino) === normArq(f) || normArq(destino).startsWith(normArq(f) + '\\'));
+    if (dentro.length) alert(`Não dá para colocar uma pasta dentro dela mesma: ${dentro.map(nomeArq).join(', ')}`);
+    // mover para onde ja esta nao faz nada; copiar para a mesma pasta cria "nome (2)"
+    const lista = itens.filter(f => !dentro.includes(f) && !(modo === 'mover' && mesmaPasta(f)));
+    if (!lista.length) return !dentro.length;
+    let existentes;
+    try { existentes = new Set((await api('/api/arquivos?p=' + encodeURIComponent(destino))).itens.map(i => i.nome.toLowerCase())); }
+    catch (e) { if (e) alert(e.message); return false; }
+    const conflitos = lista.filter(f => !mesmaPasta(f) && existentes.has(nomeArq(f).toLowerCase()));
+    const escolha = conflitos.length ? await perguntarConflito(conflitos, modo) : 'renomear';
+    if (!escolha) return false;
+    const fazer = escolha === 'pular' ? lista.filter(f => !conflitos.includes(f)) : lista;
+    const falhas = [], verbo = modo === 'mover' ? 'Movendo' : 'Copiando';
+    TRANSFERINDO = true;
+    try {
+        for (const [n, f] of fazer.entries()) {
+            progressoArq(`${verbo} ${fazer.length > 1 ? `${n + 1} de ${fazer.length}: ` : ''}${nomeArq(f)}`, destino);
+            try { await api('/api/arquivos/' + modo, { method: 'POST', body: JSON.stringify({ de: f, para: sepd(destino) + nomeArq(f), conflito: escolha === 'renomear' ? 'renomear' : undefined }) }); }
+            catch (e) { if (e === 0) return false; falhas.push(`${nomeArq(f)}: ${e.message}`); }
+        }
+    } finally { TRANSFERINDO = false; progressoArq(null); }
+    if (aba === 'arquivos' && AR) await V.arquivos(AR).catch(() => { });
+    if (falhas.length) alert(`${falhas.length} de ${fazer.length} não ${falhas.length === 1 ? 'pôde' : 'puderam'} ser ${modo === 'mover' ? 'movido(s)' : 'copiado(s)'}:\n\n${falhas.join('\n')}`);
+    return !falhas.length && !dentro.length;
+}
+// aviso fixo no canto: continua visivel se a pessoa trocar de pasta durante a operacao
+function progressoArq(texto, destino) {
+    let el = document.getElementById('arq-progresso');
+    if (!texto) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement('div'); el.id = 'arq-progresso'; el.className = 'toast-arq'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+    el.innerHTML = `<div class="linha1"><b>${esc(texto)}</b></div><div class="mu linha1">para ${esc(destino)}</div><div class="bar carregando"><i></i></div>`;
+}
+
+// ---- arrastar itens da lista para uma pasta (da lista ou do caminho no topo) ----
+let ARQ_ARRASTO = null;
+function arrastarArq(e, n) {
+    const i = AR_VIS[n]; if (!i) return;
+    ARQ_ARRASTO = AR_SEL.has(i.caminho) ? [...AR_SEL] : [i.caminho];   // arrastou um marcado: leva toda a selecao
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData('application/x-nervos', String(ARQ_ARRASTO.length));
+}
+function sobrePastaArq(e, destino) {
+    if (!ARQ_ARRASTO || ARQ_ARRASTO.some(f => normArq(destino) === normArq(f) || normArq(destino).startsWith(normArq(f) + '\\'))) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move';
+    e.currentTarget.classList.add('alvo');
+}
+async function soltarArq(e, destino) {
+    e.preventDefault(); e.stopPropagation();
+    e.currentTarget.classList.remove('alvo');
+    const itens = ARQ_ARRASTO; ARQ_ARRASTO = null;
+    if (!itens) return;
+    if (await transferirArq(e.ctrlKey ? 'copiar' : 'mover', itens, destino)) { itens.forEach(f => AR_SEL.delete(f)); desenharArquivos(); }
+}
+document.addEventListener('dragend', () => { ARQ_ARRASTO = null; document.querySelectorAll('.alvo').forEach(x => x.classList.remove('alvo')); });
+
+// ---- seletor de pasta: "Mover para..." / "Copiar para..." e a pasta de um volume na Loja ----
+// o = { titulo, rotulo, url (lista as pastas), inicio, bloqueadas: [caminhos que nao da para abrir], novaPasta, aoEscolher(pasta) }
+let DESTINO = null;
+function fecharDestino() { const m = document.getElementById('dest-modal'); if (m) m.remove(); DESTINO = null; }
+function modalPastas(o) {
+    fecharDestino();
+    DESTINO = { ...o, pasta: '', bloqueadas: new Set((o.bloqueadas || []).map(normArq)) };
+    const bg = document.createElement('div');
+    bg.id = 'dest-modal';
+    bg.className = 'modal-bg';
+    bg.addEventListener('mousedown', e => { if (e.target === bg) fecharDestino(); });
+    bg.innerHTML = `
+        <div class="modal modal-md" role="dialog" aria-modal="true">
+            <div class="modal-h"><h3>${esc(o.titulo)}</h3><button class="btn" style="margin:0;" onclick="fecharDestino()" title="Fechar">✕</button></div>
+            <div class="modal-b"><div class="trilha" role="navigation" aria-label="Caminho" id="dest-trilha"></div><div class="dest-lista" id="dest-lista"><div class="mu" style="padding:8px;">Carregando...</div></div><div id="dest-erro" class="erro-txt" style="min-height:20px;margin-top:6px;"></div></div>
+            <div class="modal-f dest-rodape">
+                ${o.novaPasta ? '<button class="btn" style="margin:0;" id="dest-nova" onclick="novaPastaDestino()">📁 Nova pasta</button>' : ''}
+                <span class="mu linha1" id="dest-atual"></span>
+                <span style="display:flex;gap:8px;"><button class="btn" style="margin:0;" onclick="fecharDestino()">Cancelar</button><button class="btn p" style="margin:0;" id="dest-ok" onclick="confirmarDestino()" disabled>${esc(o.rotulo)}</button></span>
+            </div>
+        </div>`;
+    document.body.appendChild(bg);
+    navegarDestino(o.inicio || '', true);
+}
+async function navegarDestino(p, primeira) {
+    if (!DESTINO) return;
+    try {
+        const j = await api(DESTINO.url + '?p=' + encodeURIComponent(p || ''));
+        if (!DESTINO) return;
+        DESTINO.pasta = j.caminho;
+        const pastas = j.itens.filter(i => i.pasta);
+        const tr = $('#dest-trilha'); tr.innerHTML = trilhaArq(j.caminho, j.raiz || '', 'navegarDestino', false); tr.scrollLeft = tr.scrollWidth;
+        $('#dest-lista').innerHTML = (j.caminho ? `<div class="row"><a onclick="navegarDestino(${q(j.pai)})">← Voltar</a></div>` : '')
+            + (pastas.map(i => DESTINO.bloqueadas.has(normArq(i.caminho))   // ex.: nao da para entrar numa pasta que esta sendo movida
+                ? `<div class="row off"><span>📁 ${esc(i.nome)} <span class="mu">(selecionada)</span></span></div>`
+                : `<div class="row"><a onclick="navegarDestino(${q(i.caminho)})">${i.disco ? '💽' : '📁'} ${esc(i.nome)}</a></div>`).join('')
+                || `<div class="mu" style="padding:8px 6px;">${j.caminho ? 'Nenhuma subpasta.' : 'Nenhum disco ou pasta liberado.'}</div>`);
+        const usar = !!j.caminho && j.podeUsar !== false;   // podeUsar = false: contem a pasta do NervOS
+        const ok = $('#dest-ok'); if (ok) { ok.disabled = !usar; ok.title = !j.caminho ? 'Escolha um disco ou pasta' : usar ? j.caminho : 'Esta pasta contém a pasta do NervOS e não pode ser usada'; }
+        const nova = $('#dest-nova'); if (nova) nova.disabled = !j.caminho;
+        $('#dest-atual').textContent = j.caminho ? (usar ? j.caminho : 'Esta pasta contém a do NervOS: escolha uma subpasta') : '';
+        $('#dest-atual').title = j.caminho;
+        $('#dest-erro').textContent = '';
+    } catch (e) {
+        if (primeira && p) return navegarDestino('');   // pasta inicial nao existe mais (ou nao e liberada): comeca pelos discos
+        if (e && $('#dest-erro')) $('#dest-erro').textContent = e.message;
+    }
+}
+async function novaPastaDestino() {
+    if (!DESTINO || !DESTINO.pasta) return;
+    const n = (prompt('Nome da nova pasta') || '').trim(); if (!n) return;
+    try {
+        if (NOME_INVALIDO.test(n)) throw new Error('O nome não pode ter \\ / : * ? " < > |');
+        const p = sepd(DESTINO.pasta) + n;
+        await api('/api/arquivos/pasta', { method: 'POST', body: JSON.stringify({ p }) });
+        navegarDestino(p);
+    } catch (e) { if (e) $('#dest-erro').textContent = e.message; }
+}
+function confirmarDestino() {
+    if (!DESTINO || !DESTINO.pasta) return;
+    const { pasta, aoEscolher } = DESTINO;
+    fecharDestino();
+    aoEscolher(pasta);
+}
+function modalDestino(modo, itens = [...AR_SEL]) {
+    itens = [...itens]; if (!itens.length) return;
+    const n = itens.length === 1 ? `"${nomeArq(itens[0])}"` : `${itens.length} itens`;
+    modalPastas({
+        titulo: `${modo === 'mover' ? 'Mover' : 'Copiar'} ${n} para…`, rotulo: modo === 'mover' ? 'Mover aqui' : 'Copiar aqui',
+        url: '/api/arquivos', inicio: AR, bloqueadas: itens, novaPasta: pode('arquivos.editar'),
+        aoEscolher: async pasta => { if (await transferirArq(modo, itens, pasta)) { itens.forEach(f => AR_SEL.delete(f)); desenharArquivos(); } }
+    });
+}
+// Loja: escolhe a pasta do PC que vai guardar os dados de um volume do app
+function escolherPastaVolume(i) {
+    const campo = document.querySelector(`#confirm-modal .in-vol[data-i="${i}"]`); if (!campo) return;
+    modalPastas({
+        titulo: 'Pasta do PC para os dados', rotulo: 'Usar esta pasta', url: '/api/loja/pastas',
+        inicio: campo.value.trim(), novaPasta: pode('arquivos.editar'),
+        aoEscolher: pasta => { campo.value = pasta; campo.focus(); }
+    });
+}
+
 function novaPasta() {
-    const n = prompt('Nome da nova pasta');
-    if (n) post('/api/arquivos/pasta', { p: sepd(AR) + n });
+    modalConfirmar('Nova pasta', `<label class="mu">Nome da pasta</label><input id="np-nome" autocomplete="off">`, 'Criar', async () => {
+        const n = $('#np-nome').value.trim();
+        if (!n) throw new Error('Informe o nome');
+        if (NOME_INVALIDO.test(n)) throw new Error('O nome não pode ter \\ / : * ? " < > |');
+        await api('/api/arquivos/pasta', { method: 'POST', body: JSON.stringify({ p: sepd(AR) + n }) });
+        await V.arquivos(AR);
+    });
 }
 
 function renomear(f) {
-    const n = prompt('Novo nome (ou caminho completo, para mover):', f.split('\\').pop());
-    if (n) post('/api/arquivos/mover', { de: f, para: n });
+    const atual = nomeArq(f);
+    modalConfirmar('Renomear', `<div class="mu" style="word-break:break-all;">${esc(f)}</div><label class="mu">Novo nome</label><input id="rn-nome" value="${esc(atual)}" autocomplete="off">`, 'Renomear', async () => {
+        const n = $('#rn-nome').value.trim();
+        if (!n || n === atual) return;
+        if (NOME_INVALIDO.test(n)) throw new Error('O nome não pode ter \\ / : * ? " < > |');
+        await api('/api/arquivos/mover', { method: 'POST', body: JSON.stringify({ de: f, para: sepd(paiArq(f)) + n }) });
+        if (AR_SEL.delete(f)) AR_SEL.add(sepd(paiArq(f)) + n);   // continua selecionado com o nome novo
+        await V.arquivos(AR);
+    });
+    // como no Explorer: ja vem selecionado o nome sem a extensao
+    const i = $('#rn-nome'), ponto = atual.lastIndexOf('.');
+    if (i) i.setSelectionRange(0, ponto > 0 ? ponto : atual.length);
 }
 
-function copiar(f) {
-    const n = prompt('Nome da cópia (ou caminho completo):', f.split('\\').pop() + ' - cópia');
-    if (n) post('/api/arquivos/copiar', { de: f, para: n });
-}
-
-function apagar(f) {
-    modalConfirmar('Apagar', `<p>Apagar <b>${esc(f)}</b>?</p>
+function apagarSel(lista = [...AR_SEL]) {
+    if (!lista.length) return;
+    const um = lista.length === 1;
+    modalConfirmar('Apagar', `<p>Apagar ${um ? `<b>${esc(lista[0])}</b>` : `<b>${lista.length} itens</b>`}?</p>
+        ${um ? '' : `<ul class="mu lista-curta">${lista.slice(0, 8).map(f => `<li>${esc(nomeArq(f))}</li>`).join('')}${lista.length > 8 ? `<li>e mais ${lista.length - 8}…</li>` : ''}</ul>`}
         <p class="mu">Vai para a <b>Lixeira</b> (botão 🗑 Lixeira desta aba), de onde dá para restaurar. Pastas vão com tudo o que tem dentro.</p>
         <label class="check aviso"><input id="ap-def" type="checkbox"> <span>Apagar definitivamente (não passa pela lixeira e não tem como desfazer)</span></label>`, 'Apagar', async () => {
-        await api('/api/arquivos?p=' + encodeURIComponent(f) + ($('#ap-def').checked ? '&definitivo=1' : ''), { method: 'DELETE' });
-        V.arquivos(AR);
+        const def = $('#ap-def').checked, falhas = [], apagados = new Set();
+        for (const f of lista) {
+            try { await api('/api/arquivos?p=' + encodeURIComponent(f) + (def ? '&definitivo=1' : ''), { method: 'DELETE' }); AR_SEL.delete(f); apagados.add(f); }
+            catch (e) { if (e === 0) throw e; falhas.push(`${nomeArq(f)}: ${e.message}`); }
+        }
+        if (AREA) { AREA.itens = AREA.itens.filter(f => !apagados.has(f)); if (!AREA.itens.length) AREA = null; }   // apagados saem da area de transferencia
+        await V.arquivos(AR);
+        if (falhas.length) alert(`${falhas.length} de ${lista.length} não ${falhas.length === 1 ? 'pôde' : 'puderam'} ser apagado(s):\n\n${falhas.join('\n')}`);
     });
 }
 
@@ -2277,6 +3135,7 @@ Object.assign(V, {
         }
         desenharAtalhos();
     },
+    async terminal() { await abaTerminal(); },
     async graficos() {
         if (!$('#graf')) {
             $('#m').innerHTML = `
