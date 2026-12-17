@@ -1,4 +1,4 @@
-// NervOS - roda direto no Windows: abra o iniciar.bat (ou: node server.js)
+// NervOS - roda direto no Linux: abra o iniciar.sh (ou: node server.js)
 // Estrutura: src/config.js (ambiente), src/auth.js (usuarios/perfis), src/apps.js (apps locais), src/rotas/* (API)
 const config = require('./src/config');
 
@@ -70,8 +70,8 @@ function iniciar() {
   // ao fechar: encerra os apps locais (para nao deixar portas presas) e salva as sessoes.
   // O estado ligado/desligado de cada app continua salvo e e restaurado na proxima abertura.
   sistema.aoDesligar(() => apps.pararTodos());
-  sistema.aoDesligar(() => require('./src/terminal-sistema').encerrarTodos());   // nao deixa PowerShell orfao
-  sistema.aoSalvar(() => auth.salvarSessoes());   // tambem antes de reiniciar o Windows por uma tarefa
+  sistema.aoDesligar(() => require('./src/terminal-sistema').encerrarTodos());   // nao deixa shell orfao
+  sistema.aoSalvar(() => auth.salvarSessoes());   // tambem antes de reiniciar o servidor por uma tarefa
   sistema.aoSalvar(() => historico.salvar());
   sistema.aoSalvar(() => atividades.gravarAgora());
   ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'].forEach(s => process.on(s, () => sistema.sair(0, s)));
@@ -86,6 +86,7 @@ function iniciar() {
       console.log(`NervOS em http://localhost:${porta} (modo: ${sistema.modo()})`);
       projetos.religar();                      // apps do sistema que estavam ligados
       estados.reconciliarQuandoDockerAbrir();  // containers ligados/desligados como o usuario deixou
+      require('./src/memoria').iniciar();      // lembra a configuracao dos containers (Loja > Instalados antes)
       historico.iniciar();                     // pontos para os graficos
       tarefas.iniciarRelogio();                // tarefas agendadas
       lixeira.iniciarLimpeza();                // apaga de vez o que esta na lixeira ha mais de N dias

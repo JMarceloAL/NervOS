@@ -1,10 +1,15 @@
 // Loja de apps Docker: adicione novos itens aqui.
 // { id, nome, desc, imagem, portas: { portaContainer: portaPC }, vol: ['/pasta/dados'] }
-// opcionais: env, udp, faixas ([[de, ate]]), web (ex.: '8443:https')
+// opcionais: env, udp, faixas ([[de, ate]]), web (ex.: '8443:https'), sobre (descricao completa mostrada ao clicar no app)
 module.exports = [
-  { id: 'jellyfin', nome: 'Jellyfin', desc: 'Servidor de filmes e séries', imagem: 'jellyfin/jellyfin', portas: { 8096: 8096 }, vol: ['/config', '/media'] },
-  { id: 'uptime-kuma', nome: 'Uptime Kuma', desc: 'Monitoramento de serviços', imagem: 'louislam/uptime-kuma:1', portas: { 3001: 3001 }, vol: ['/app/data'] },
-  { id: 'pihole', nome: 'Pi-hole', desc: 'Bloqueador de anúncios na rede', imagem: 'pihole/pihole', portas: { 80: 8082 }, vol: ['/etc/pihole'] },
-  { id: 'nextcloud', nome: 'Nextcloud', desc: 'Sua nuvem pessoal', imagem: 'nextcloud', portas: { 80: 8083 }, vol: ['/var/www/html'] },
-  { id: 'vaultwarden', nome: 'Vaultwarden', desc: 'Cofre de senhas', imagem: 'vaultwarden/server', portas: { 80: 8084 }, vol: ['/data'] }
+  { id: 'jellyfin', nome: 'Jellyfin', desc: 'Servidor de filmes e séries', imagem: 'jellyfin/jellyfin', portas: { 8096: 8096 }, vol: ['/config', '/media'],
+    sobre: 'Jellyfin é um servidor de mídia livre e gratuito, alternativa ao Plex e ao Emby. Ele organiza sua coleção de filmes, séries, músicas e fotos com capas, sinopses e legendas baixadas automaticamente, e transmite para o navegador, celular, Smart TV, Chromecast e outros aparelhos. Cada pessoa da casa pode ter sua própria conta, com progresso de "continuar assistindo" separado. Monte a pasta com seus vídeos em /media (ex.: D:\\Midia) e acesse pela porta 8096 para fazer a configuração inicial.' },
+  { id: 'uptime-kuma', nome: 'Uptime Kuma', desc: 'Monitoramento de serviços', imagem: 'louislam/uptime-kuma:1', portas: { 3001: 3001 }, vol: ['/app/data'],
+    sobre: 'Uptime Kuma verifica de tempos em tempos se seus sites, serviços e portas estão no ar (HTTP, TCP, ping, DNS, containers Docker e outros) e mostra o histórico de disponibilidade em gráficos. Quando algo cai, ele avisa por Telegram, Discord, e-mail e dezenas de outros canais. Também permite criar páginas públicas de status. Na primeira vez que abrir a porta 3001 ele pede para criar o usuário administrador.' },
+  { id: 'pihole', nome: 'Pi-hole', desc: 'Bloqueador de anúncios na rede', imagem: 'pihole/pihole', portas: { 80: 8082 }, vol: ['/etc/pihole'],
+    sobre: 'Pi-hole é um servidor DNS que bloqueia anúncios, rastreadores e sites maliciosos para todos os aparelhos da rede, sem instalar nada neles. Basta apontar o DNS do roteador (ou de cada aparelho) para o IP do servidor. O painel web mostra quais domínios cada aparelho consulta e quantos foram bloqueados, e permite liberar ou bloquear sites. Atenção: para funcionar como DNS a porta 53 (TCP e UDP) precisa estar livre e publicada; aqui só a página de administração é publicada, na porta 8082.' },
+  { id: 'nextcloud', nome: 'Nextcloud', desc: 'Sua nuvem pessoal', imagem: 'nextcloud', portas: { 80: 8083 }, vol: ['/var/www/html'],
+    sobre: 'Nextcloud é uma nuvem pessoal no estilo Google Drive/Dropbox hospedada no seu próprio servidor: sincroniza arquivos entre PC e celular, compartilha pastas por link, faz backup automático das fotos do celular e ainda tem apps de agenda, contatos, notas, tarefas e editor de documentos. Na primeira vez que abrir a porta 8083 ele pede para criar o administrador e escolher o banco de dados (SQLite já funciona para uso doméstico).' },
+  { id: 'vaultwarden', nome: 'Vaultwarden', desc: 'Cofre de senhas', imagem: 'vaultwarden/server', portas: { 80: 8084 }, vol: ['/data'],
+    sobre: 'Vaultwarden é um servidor leve compatível com o Bitwarden: guarda suas senhas, cartões e anotações criptografados e sincroniza com os apps oficiais do Bitwarden (navegador, celular e computador). A criptografia acontece no aparelho, então o servidor nunca vê suas senhas. Importante: os apps do Bitwarden exigem HTTPS, então para usar fora do navegador local é preciso colocá-lo atrás de um proxy com certificado.' }
 ];

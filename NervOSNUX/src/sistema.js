@@ -1,13 +1,14 @@
-// Ciclo de vida do NervOS: desligar com limpeza, reiniciar e iniciar junto com o Windows
+// Ciclo de vida do NervOS: desligar com limpeza, reiniciar e iniciar junto com o Linux
 const fs = require('fs'), path = require('path'), os = require('os'), net = require('net');
 const { spawn, execFileSync } = require('child_process');
 const config = require('./config');
 
 const INICIADO_EM = new Date().toISOString();
-const CODIGO_REINICIAR = 75;   // o iniciar.bat abre o NervOS de novo quando ele sai com este codigo
+const CODIGO_REINICIAR = 75;   // o iniciar.sh abre o NervOS de novo quando ele sai com este codigo
+const CODIGO_PARAR = 76;       // parado pelo painel: o iniciar.sh termina sem erro (o systemd nao reabre)
 const limpezas = [], salvamentos = [];
 const aoDesligar = fn => limpezas.push(fn);
-// gravar dados (sessoes, atividades, graficos): roda ao desligar e tambem antes de reiniciar o Windows
+// gravar dados (sessoes, atividades, graficos): roda ao desligar e tambem antes de reiniciar o servidor
 const aoSalvar = fn => salvamentos.push(fn);
 const salvarTudo = () => { for (const fn of salvamentos) { try { fn(); } catch (e) { console.error('[NervOS] erro ao salvar:', e.message); } } };
 
@@ -29,7 +30,7 @@ const sair = (codigo, motivo) => {
 const reiniciar = () => {
   if (modo() === 'direto') {
     limpar();   // grava sessoes e atividades antes: o NervOS novo le esses arquivos ao abrir
-    // aberto com "node server.js" sem o iniciar.bat: abre um NervOS novo antes de sair
+    // aberto com "node server.js" sem o iniciar.sh: abre um NervOS novo antes de sair
     // (o novo espera a porta liberar; no Windows ele ganha uma janela propria com os logs)
     const args = [process.argv[1], ...process.argv.slice(2)];
     const p = process.platform === 'win32'
@@ -37,8 +38,11 @@ const reiniciar = () => {
       : spawn(process.execPath, args, { cwd: config.RAIZ, detached: true, stdio: 'ignore' });
     p.unref();
   }
-  sair(modo() === 'iniciar.bat' ? CODIGO_REINICIAR : 0, 'reiniciando');   // pm2 reabre sozinho
+  sair(modo() === 'iniciar.sh' ? CODIGO_REINICIAR : 0, 'reiniciando');   // pm2 reabre sozinho
 };
+
+// encerra de vez; no pm2 nao adianta sair (ele reabre), tem que ser "pm2 stop" no servidor
+const parar = () => sair(modo() === 'iniciar.sh' ? CODIGO_PARAR : 0, 'parado pelo painel');
 
 // ---- iniciar com o Linux: um servico systemd de usuario ----
 const pastaInicializar = () => process.env.HOME && path.join(process.env.HOME, '.config', 'systemd', 'user');
@@ -48,7 +52,8 @@ const definirInicioComWindows = ligar => {
   const a = arqInicializar();
   if (!a) throw Object.assign(new Error('Não foi possível determinar a pasta do usuário'), { status: 400 });
   if (!ligar) {
-    try { execFileSync('systemctl', ['--user', 'disable', '--now', 'nervos.service'], { stdio: 'ignore' }); } catch (e) { }
+    // sem --now: se o NervOS estiver rodando pelo servico, desativar nao pode derrubar o painel
+    try { execFileSync('systemctl', ['--user', 'disable', 'nervos.service'], { stdio: 'ignore', timeout: 15000 }); } catch (e) { }
     fs.rmSync(a, { force: true }); return false;
   }
   fs.mkdirSync(pastaInicializar(), { recursive: true });
@@ -58,18 +63,25 @@ Description=NervOS Web Panel
 After=network.target
 
 [Service]
-ExecStart=/bin/bash ${script}
-Restart=always
+ExecStart=/bin/bash "${script.replace(/%/g, '%%')}"
+Restart=on-failure
+RestartSec=5
 Environment=NERVOS_SUPERVISOR=1
+Environment="PATH=${[...new Set([path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'])].join(':').replace(/%/g, '%%')}"
 
 [Install]
 WantedBy=default.target
 `);
-  try { execFileSync('systemctl', ['--user', 'enable', '--now', 'nervos.service'], { stdio: 'ignore' }); } catch (e) { }
+  // sem --now: o NervOS ja esta aberto; um segundo ficaria disputando a porta
+  try { execFileSync('systemctl', ['--user', 'enable', 'nervos.service'], { stdio: 'pipe', timeout: 15000 }); }
+  catch (e) {
+    fs.rmSync(a, { force: true });
+    throw Object.assign(new Error('O systemd não aceitou o serviço: ' + (String(e.stderr || '').trim() || e.message)), { status: 500 });
+  }
   return true;
 };
 
-// o Docker Desktop esta configurado para abrir com o Windows? (null = nao deu para saber)
+// o Docker esta configurado para abrir com o sistema? (null = nao deu para saber)
 const dockerIniciaSozinho = () => {
   return null;
 };
@@ -120,4 +132,4 @@ const cancelarDesligamento = () => {
   }
 };
 
-module.exports = { aoDesligar, aoSalvar, sair, reiniciar, info, definirInicioComWindows, modo, portaLivre, desligarWindows, cancelarDesligamento, reinicioPendente };
+module.exports = { aoDesligar, aoSalvar, sair, reiniciar, parar, info, definirInicioComWindows, modo, portaLivre, desligarWindows, cancelarDesligamento, reinicioPendente };

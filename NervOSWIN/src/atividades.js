@@ -43,6 +43,20 @@ const consultar = ({ q = '', usuario = '', tipo = '', pag = 1, por = 50 } = {}) 
   return { total: filt.length, pagina: pag, paginas, itens: filt.slice((pag - 1) * por, pag * por), usuarios: [...new Set(lista.map(a => a.usuario))].sort() };
 };
 
-const gravarAgora = () => { clearTimeout(gravarTimer); gravarTimer = null; try { store.gravar(lista); } catch { } };
+// apps instalados pela Loja que nao foram removidos/desinstalados pelo NervOS depois (em ordem do registro):
+// container -> { app (nome do app na loja), em }. Usado pela Loja para sugerir reinstalar (src/memoria.js)
+const instalacoes = () => {
+  const r = new Map();
+  for (const a of lista) {
+    if (a.ok === false) continue;
+    let m = a.tipo === 'loja' && /^instalou (.+) como "(.+)"$/.exec(a.texto);
+    if (m) { r.set(m[2], { app: m[1], em: a.em }); continue; }
+    m = a.tipo === 'containers' && /^(?:removeu o container (\S+)|desinstalou o app (\S+) \()/.exec(a.texto);
+    if (m) r.delete(m[1] || m[2]);
+  }
+  return r;
+};
 
-module.exports = { registrar, middleware, consultar, gravarAgora };
+const gravarAgora =() => { clearTimeout(gravarTimer); gravarTimer = null; try { store.gravar(lista); } catch { } };
+
+module.exports = { registrar, middleware, consultar, gravarAgora, instalacoes };

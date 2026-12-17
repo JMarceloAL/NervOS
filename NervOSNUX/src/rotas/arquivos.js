@@ -1,11 +1,11 @@
 // Navegador de arquivos: so dentro das pastas liberadas para o perfil do usuario
 const router = require('express').Router();
-const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const fs = require('fs'), fsp = fs.promises, path = require('path'), crypto = require('crypto');
 const { exigir } = require('../auth');
 const discos = require('../discos');
 const lixeira = require('../lixeira');
 const { zipar } = require('../zip');
-const { rota, erro, seguro, ehRaiz, protegido, contemProtegida, semProtegida, naLixeira } = require('../util');
+const { rota, erro, seguro, ehRaiz, dentroDe, protegido, contemProtegida, semProtegida, naLixeira } = require('../util');
 
 const MAX_TEXTO = 2 * 1024 * 1024;
 // apagar/mover/copiar: nem a raiz liberada, nem uma pasta que contenha a do NervOS
@@ -21,8 +21,10 @@ router.get('/arquivos', exigir('arquivos.ver'), rota((req, res) => {
   const d = seguro(req.query.p, req.user);
   if (!fs.existsSync(d)) throw erro(404, 'Pasta não encontrada');
   const itens = [], esconder = contemProtegida(d, req.user);   // pasta que contem a do NervOS: ela some da lista
-  for (const n of fs.readdirSync(d)) { try { const f = path.join(d, n); if ((esconder && protegido(f, req.user)) || naLixeira(f)) continue; const s = fs.statSync(f); itens.push({ nome: n, pasta: s.isDirectory(), tam: s.size, caminho: f }); } catch { } }
-  res.json({ caminho: d, pai: ehRaiz(d, raizes) ? '' : path.dirname(d), itens: itens.sort((a, b) => b.pasta - a.pasta || a.nome.localeCompare(b.nome)) });
+  for (const n of fs.readdirSync(d)) { try { const f = path.join(d, n); if ((esconder && protegido(f, req.user)) || naLixeira(f)) continue; const s = fs.statSync(f); itens.push({ nome: n, pasta: s.isDirectory(), tam: s.size, mod: s.mtimeMs, caminho: f }); } catch { } }
+  // raiz: a pasta liberada mais funda que contem d (o painel so deixa clicar no caminho a partir dela)
+  const raiz = raizes.filter(b => dentroDe(d, b)).sort((a, b) => b.length - a.length)[0] || '';
+  res.json({ caminho: d, pai: ehRaiz(d, raizes) ? '' : path.dirname(d), raiz, itens: itens.sort((a, b) => b.pasta - a.pasta || a.nome.localeCompare(b.nome)) });
 }));
 
 router.get('/download', exigir('arquivos.ver'), rota((req, res) => {
@@ -97,15 +99,64 @@ router.post('/arquivos/pasta', exigir('arquivos.editar'), rota((req, res) => {
   res.json({ ok: true });
 }));
 
+// nome livre no destino: "foto.png" -> "foto (2).png" (pastas nao tem extensao)
+const nomeLivre = (p, pasta) => {
+  const ext = pasta ? '' : path.extname(p), base = p.slice(0, p.length - ext.length);
+  for (let n = 2; ; n++) { const t = `${base} (${n})${ext}`; if (!fs.existsSync(t)) return t; }
+};
+// erros comuns do sistema em mensagens que o usuario entende
+const falhaFs = e => {
+  if (e.status) return e;
+  if (['EBUSY', 'EPERM', 'EACCES'].includes(e.code)) return erro(409, 'Item em uso por outro programa ou sem permissão (a conta que roda o NervOS precisa ter acesso)');
+  if (e.code === 'ENOENT') return erro(404, 'Item ou pasta de destino não encontrado');
+  if (e.code === 'ENOSPC') return erro(507, 'Sem espaço no disco de destino');
+  return e;
+};
+
+// conflito: 'renomear' = se ja existir no destino, cria "nome (2)"; sem ele responde 409
 const origemDestino = req => {
   const de = naoRaiz(seguro(req.body.de, req.user), req);
+  if (!fs.existsSync(de)) throw erro(404, 'Item não encontrado (talvez já tenha sido movido ou apagado)');
   if (!req.body.para) throw erro(400, 'Informe o destino');
-  const para = seguro(path.isAbsolute(req.body.para) ? req.body.para : path.join(path.dirname(de), req.body.para), req.user);
-  if (fs.existsSync(para)) throw erro(409, 'Já existe um item com esse nome');
+  let para = seguro(path.isAbsolute(req.body.para) ? req.body.para : path.join(path.dirname(de), req.body.para), req.user);
+  if (!path.basename(para)) throw erro(400, 'Nome inválido');
+  // diferente do Windows: foto.PNG e foto.png sao dois arquivos, entao vale a mesma checagem de conflito
+  if (path.relative(de, para) === '') throw erro(400, 'O destino é o próprio item');
+  if (dentroDe(para, de)) throw erro(400, 'Não dá para colocar uma pasta dentro dela mesma');
+  if (fs.existsSync(para)) {
+    if (req.body.conflito !== 'renomear') throw erro(409, `Já existe "${path.basename(para)}" no destino`);
+    para = nomeLivre(para, fs.statSync(de).isDirectory());
+  }
+  if (!fs.existsSync(path.dirname(para))) throw erro(404, 'A pasta de destino não existe');
   return [de, para];
 };
-router.post('/arquivos/mover', exigir('arquivos.editar'), rota((req, res) => { const [a, b] = origemDestino(req); fs.renameSync(a, b); req.atividade('arquivos', `moveu ${a} para ${b}`); res.json({ ok: true }); }));
-router.post('/arquivos/copiar', exigir('arquivos.editar'), rota((req, res) => { const [a, b] = origemDestino(req); fs.cpSync(a, b, { recursive: true }); req.atividade('arquivos', `copiou ${a} para ${b}`); res.json({ ok: true }); }));
+// copia sem sobrescrever; se falhar no meio, apaga a copia pela metade (mas nunca algo que ja existia no destino)
+const copiarItem = async (a, b) => {
+  try { await fsp.cp(a, b, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true }); }
+  catch (e) {
+    if (/EEXIST/.test(e.code || '')) throw erro(409, `Já existe "${path.basename(b)}" no destino`);
+    await fsp.rm(b, { recursive: true, force: true }).catch(() => { });
+    throw falhaFs(e);
+  }
+};
+router.post('/arquivos/mover', exigir('arquivos.editar'), rota(async (req, res) => {
+  const [a, b] = origemDestino(req);
+  try { await fsp.rename(a, b); }
+  catch (e) {
+    if (e.code !== 'EXDEV') throw falhaFs(e);
+    await copiarItem(a, b);   // outro disco: o rename nao funciona, entao copia e depois apaga a origem
+    try { await fsp.rm(a, { recursive: true }); }
+    catch (e3) { throw erro(409, `Copiado para ${b}, mas parte da origem não pôde ser apagada (em uso?): ${falhaFs(e3).message}`); }
+  }
+  req.atividade('arquivos', `moveu ${a} para ${b}`);
+  res.json({ ok: true, caminho: b });
+}));
+router.post('/arquivos/copiar', exigir('arquivos.editar'), rota(async (req, res) => {
+  const [a, b] = origemDestino(req);
+  await copiarItem(a, b);
+  req.atividade('arquivos', `copiou ${a} para ${b}`);
+  res.json({ ok: true, caminho: b });
+}));
 
 router.put('/upload', exigir('arquivos.editar'), rota((req, res) => new Promise((ok, no) => {
   const destino = seguro(req.query.p, req.user);

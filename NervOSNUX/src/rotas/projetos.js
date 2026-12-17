@@ -157,4 +157,8 @@ const acaoProjeto = (nome, acao) => {
   else throw erro(400, 'Ação inválida');
 };
 
-module.exports = Object.assign(router, { religar, acaoProjeto, listar: () => store.ler() });
+// container de um projeto em Docker foi desinstalado: o projeto sai da lista (os arquivos da pasta ficam)
+const esquecerDocker = nome => store.atualizar(l => { const i = l.findIndex(p => p.nome === nome && p.tipo === 'docker'); if (i >= 0) l.splice(i, 1); return i >= 0; });
+// a porta do container de um projeto foi trocada na edicao do container
+const portaDocker = (nome, porta) => store.atualizar(l => { const p = l.find(x => x.nome === nome && x.tipo === 'docker'); if (p) p.porta = porta; });
+module.exports = Object.assign(router, { religar, acaoProjeto, esquecerDocker, portaDocker, listar: () => store.ler() });

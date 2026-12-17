@@ -8,7 +8,7 @@ const atividades = require('./atividades');
 
 const store = criarStore(config.ARQ_TAREFAS, []);
 const ACOES = { start: 'iniciar', stop: 'parar', restart: 'reiniciar', shutdown: 'desligar', backup: 'fazer backup' };
-const TIPOS = { container: 'o container', projeto: 'o projeto', nervos: 'o NervOS', windows: 'o Windows', backup: 'backup' };
+const TIPOS = { container: 'o container', projeto: 'o projeto', nervos: 'o NervOS', windows: 'o servidor', backup: 'backup' };
 const FONTES = { pasta: 'da pasta', container: 'do container', volume: 'do volume' };
 const HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
 const NOME_APP = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
@@ -19,7 +19,7 @@ const ler = () => { try { return store.ler(); } catch (e) { console.error('[Nerv
 const pad = n => String(n).padStart(2, '0');
 const hhmm = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const descrever = t => t.alvo.tipo === 'backup' && t.backup ? `backup ${FONTES[t.backup.fonte]} ${t.backup.origem} em ${t.backup.destino}`
-  : t.alvo.tipo === 'windows' ? `${ACOES[t.acao]} o Windows${t.soSePendente ? ' (só se o Windows Update pedir)' : ''}`
+  : t.alvo.tipo === 'windows' ? `${ACOES[t.acao]} o servidor${t.soSePendente ? ' (só se houver reinício pendente)' : ''}`
   : `${ACOES[t.acao]} ${TIPOS[t.alvo.tipo]}${t.alvo.tipo === 'nervos' ? '' : ' ' + t.alvo.nome}`;
 
 // proxima vez que a tarefa roda (horario local do servidor)
@@ -41,7 +41,7 @@ const validarBackup = (b, user, nomeTarefa) => {
   const caminho = (v, rotulo) => {
     const p = String(v || '').trim();
     if (!p) throw erro(400, `Informe ${rotulo}`);
-    if (!path.isAbsolute(p)) throw erro(400, `Use o caminho completo (ex.: D:\\Backups), não "${p}"`);
+    if (!path.isAbsolute(p)) throw erro(400, `Use o caminho completo (ex.: /mnt/backups), não "${p}"`);
     return p;
   };
   // o destino e montado no container auxiliar: nao pode levar a pasta do NervOS junto
@@ -76,8 +76,8 @@ const validar = (body, user) => {
     acao = 'backup';
     extra.backup = validarBackup(body.backup, user, nome);
   } else if (tipo === 'windows') {
-    if (!['restart', 'shutdown'].includes(acao)) throw erro(400, 'Para o Windows só existe "reiniciar" ou "desligar"');
-    if (!user.permissoes.has('sistema.windows')) throw erro(403, 'Reiniciar ou desligar o Windows exige a permissão "Reiniciar e desligar o Windows"');
+    if (!['restart', 'shutdown'].includes(acao)) throw erro(400, 'Para o servidor só existe "reiniciar" ou "desligar"');
+    if (!user.permissoes.has('sistema.windows')) throw erro(403, 'Reiniciar ou desligar o servidor exige a permissão "Reiniciar e desligar o servidor"');
     extra.soSePendente = acao === 'restart' && !!body.soSePendente;
   } else if (tipo === 'nervos') {
     if (acao !== 'restart') throw erro(400, 'Para o NervOS só existe "reiniciar"');
@@ -163,6 +163,14 @@ const editar = (id, body, user) => {
   return store.atualizar(l => { const t = l.find(x => x.id === id); if (!t) throw erro(404, 'Tarefa não encontrada'); return Object.assign(t, dados); });
 };
 const remover = id => store.atualizar(l => { const i = l.findIndex(x => x.id === id); if (i < 0) throw erro(404, 'Tarefa não encontrada'); return l.splice(i, 1)[0]; });
+// app desinstalado: tarefas que controlam ou fazem backup dos containers/volumes dele so dariam erro
+const esquecerApp = (containers, volumes) => store.atualizar(l => {
+  const doApp = t => (t.alvo.tipo === 'container' && containers.includes(t.alvo.nome))
+    || (t.alvo.tipo === 'backup' && !!t.backup && ((t.backup.fonte === 'container' && containers.includes(t.backup.origem)) || (t.backup.fonte === 'volume' && volumes.includes(t.backup.origem))));
+  const removidas = l.filter(doApp);
+  for (const t of removidas) l.splice(l.indexOf(t), 1);
+  return removidas.map(t => t.nome);
+});
 const buscar = id => { const t = ler().find(x => x.id === id); if (!t) throw erro(404, 'Tarefa não encontrada'); return t; };
 
-module.exports = { listar, criar, editar, remover, buscar, executar, iniciarRelogio, descrever, tique, visivel, rodando: id => emExecucao.has(id) };
+module.exports = { listar, criar, editar, remover, esquecerApp, buscar, executar, iniciarRelogio, descrever, tique, visivel, rodando: id => emExecucao.has(id) };

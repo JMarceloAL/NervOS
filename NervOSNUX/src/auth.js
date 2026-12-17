@@ -13,7 +13,9 @@ const PERMISSOES = [
   { id: 'containers.ver', grupo: 'Containers', nome: 'Ver containers e logs' },
   { id: 'containers.controlar', grupo: 'Containers', nome: 'Iniciar, parar e reiniciar' },
   { id: 'containers.remover', grupo: 'Containers', nome: 'Remover containers' },
+  { id: 'containers.desinstalar', grupo: 'Containers', nome: 'Desinstalar apps (apaga containers, imagens, volumes com os dados e redes do app)', perigosa: true },
   { id: 'containers.atualizar', grupo: 'Containers', nome: 'Atualizar containers (baixa a versão nova e recria)' },
+  { id: 'containers.editar', grupo: 'Containers', nome: 'Editar containers (portas, variáveis e pastas montadas; recria o container)', perigosa: true },
   { id: 'containers.terminal', grupo: 'Containers', nome: 'Abrir o terminal dos containers (rodar comandos dentro deles)', perigosa: true },
   { id: 'docker.limpar', grupo: 'Containers', nome: 'Apagar imagens, volumes e redes do Docker e limpar o que não está em uso', perigosa: true },
   { id: 'loja.instalar', grupo: 'Loja', nome: 'Ver a loja e instalar apps' },
@@ -30,7 +32,8 @@ const PERMISSOES = [
   { id: 'atividades.ver', grupo: 'Administração', nome: 'Ver o registro de atividades' },
   { id: 'usuarios.gerenciar', grupo: 'Administração', nome: 'Gerenciar usuários e perfis', perigosa: true },
   { id: 'sistema.gerenciar', grupo: 'Administração', nome: 'Reiniciar o NervOS e configurar a inicialização', perigosa: true },
-  { id: 'sistema.windows', grupo: 'Administração', nome: 'Reiniciar e desligar o Windows (tarefas agendadas)', perigosa: true }
+  { id: 'sistema.windows', grupo: 'Administração', nome: 'Reiniciar e desligar o servidor (tarefas agendadas)', perigosa: true },
+  { id: 'sistema.terminal', grupo: 'Administração', nome: 'Abrir o terminal do servidor (Bash/sh)', perigosa: true }
 ];
 const IDS = new Set(PERMISSOES.map(p => p.id));
 const ADMIN = 'admin';   // perfil fixo com todas as permissoes
@@ -65,7 +68,7 @@ if (!store.existe()) {
 const permissoesDo = (perfil) => perfil && perfil.id === ADMIN ? [...IDS] : (perfil ? perfil.permissoes.filter(p => IDS.has(p)) : []);
 // acesso a arquivos do perfil: discos inteiros liberados + pastas especificas (em discos bloqueados)
 // O Administrador sempre ve todos os discos. Perfis criados antes da escolha por disco (sem o campo
-// "discos") continuam como eram: pastas vazias = as pastas do PASTAS do iniciar.bat.
+// "discos") continuam como eram: pastas vazias = as pastas do PASTAS do iniciar.sh.
 const acessoDo = (perfil) => {
   if (!perfil) return { todos: false, discos: [], pastas: [] };
   if (perfil.id === ADMIN) return { todos: true, discos: discos.listar(), pastas: [] };
@@ -137,7 +140,9 @@ const montarUsuario = (dados, u) => {
   const perfil = dados.perfis.find(p => p.id === u.perfil);
   // a pasta do NervOS so e liberada para o perfil Administrador (nem como raiz de outro perfil)
   const protegidas = perfil && perfil.id === ADMIN ? [] : config.PROTEGIDAS;
-  const user = { usuario: u.usuario, perfil: perfil ? { id: perfil.id, nome: perfil.nome } : null, permissoes: new Set(permissoesDo(perfil)), pastas: [], protegidas, apps: appsDo(perfil), trocarSenha: !!u.trocarSenha };
+  // permissoes extras liberadas direto no usuario (sem precisar mudar o perfil dele todo) - so o Administrador concede
+  const extra = Array.isArray(u.permissoesExtra) ? u.permissoesExtra.filter(p => IDS.has(p)) : [];
+  const user = { usuario: u.usuario, perfil: perfil ? { id: perfil.id, nome: perfil.nome } : null, permissoes: new Set([...permissoesDo(perfil), ...extra]), pastas: [], protegidas, apps: appsDo(perfil), trocarSenha: !!u.trocarSenha };
   user.pastas = pastasDo(perfil).filter(p => !protegido(p, user));
   return user;
 };

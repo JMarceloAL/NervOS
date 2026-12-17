@@ -1,10 +1,10 @@
-// Conexao com o Docker Desktop (pipe padrao do Windows)
+// Conexao com o Docker (socket padrao do Linux ou DOCKER_HOST)
 const fs = require('fs'), path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const Docker = require('dockerode');
 
 const docker = new Docker();
-const DOWNLOAD = 'https://www.docker.com/products/docker-desktop/';
+const DOWNLOAD = 'https://docs.docker.com/engine/install/';
 
 // baixa a imagem e espera terminar; aoProgredir(0..100) recebe o andamento do download
 const puxarImagem = (imagem, aoProgredir) => new Promise((ok, no) => {
@@ -71,9 +71,10 @@ const traduzirErro = e => {
   { status: 503, extra: { docker: ausente ? 'ausente' : 'parado' } });
 };
 
-// No Linux, o path local é mapeado diretamente para o Docker
+// No Linux, o path local e mapeado diretamente para o Docker
 const dockerPath = p => p;
+const pastaWindows = p => p;   // mesmo nome da versao Windows (la desfaz o caminho do Docker Desktop)
 
 status().catch(() => { });   // ja sabe a situacao do Docker quando o painel abrir
 
-module.exports = { docker, puxarImagem, traduzirErro, dockerPath, status, abrir };
+module.exports = { docker, puxarImagem, traduzirErro, dockerPath, pastaWindows, status, abrir };

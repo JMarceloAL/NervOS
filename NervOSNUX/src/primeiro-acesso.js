@@ -35,7 +35,7 @@ module.exports = async () => {
   if (fs.existsSync(config.ARQ_USUARIOS)) return;
   if (config.USUARIO_INICIAL && config.SENHA_INICIAL) return;   // veio das variaveis de ambiente
   if (!process.stdin.isTTY) {
-    console.error('[NervOS] primeira execução: abra o NervOS num terminal (iniciar.bat) para criar o administrador,');
+    console.error('[NervOS] primeira execução: abra o NervOS num terminal (iniciar.sh) para criar o administrador,');
     console.error('          ou defina PAINEL_USUARIO e PAINEL_SENHA.');
     process.exit(1);
   }

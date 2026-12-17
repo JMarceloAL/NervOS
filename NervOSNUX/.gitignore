@@ -13,7 +13,9 @@ tarefas.json
 nervos.json
 lixeira.json
 atalhos.json
+instalados.json
 *.json.tmp
+*.json.bak*
 cache/
 
 # backups antigos

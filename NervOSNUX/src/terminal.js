@@ -1,5 +1,5 @@
 // Terminal dos containers: WebSocket /api/containers/:id/terminal?token=... ligado a um "docker exec" com TTY.
-// /api/sistema/terminal (PowerShell/cmd do Windows) fica em src/terminal-sistema.js.
+// /api/sistema/terminal (Bash/sh do servidor) fica em src/terminal-sistema.js.
 // Mensagens em JSON. Do painel: { t: 'entrada', d } e { t: 'tamanho', l, a }. Para o painel: { t: 'saida' | 'erro' | 'fim', d }.
 const { StringDecoder } = require('string_decoder');
 const auth = require('./auth');
@@ -9,7 +9,7 @@ const atividades = require('./atividades');
 
 const ROTA = /^\/api\/containers\/([a-zA-Z0-9_.-]+)\/terminal$/;
 const ROTA_SISTEMA = '/api/sistema/terminal';
-const MAX_POR_USUARIO = 4;
+const MAX_POR_USUARIO = 8;
 const abertos = new Map();   // usuario -> quantos terminais
 // usa bash se a imagem tiver; senao sh (imagens minimas como alpine)
 const SHELL = ['/bin/sh', '-c', 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'];

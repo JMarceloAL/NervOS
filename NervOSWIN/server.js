@@ -86,6 +86,7 @@ function iniciar() {
       console.log(`NervOS em http://localhost:${porta} (modo: ${sistema.modo()})`);
       projetos.religar();                      // apps do sistema que estavam ligados
       estados.reconciliarQuandoDockerAbrir();  // containers ligados/desligados como o usuario deixou
+      require('./src/memoria').iniciar();      // lembra a configuracao dos containers (Loja > Instalados antes)
       historico.iniciar();                     // pontos para os graficos
       tarefas.iniciarRelogio();                // tarefas agendadas
       lixeira.iniciarLimpeza();                // apaga de vez o que esta na lixeira ha mais de N dias

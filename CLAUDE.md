@@ -11,11 +11,21 @@ gráficos de consumo e registro de atividades. Prioridades: **segurança** e **p
 
 | Pasta | Plataforma | Situação |
 |---|---|---|
-| `NervOSWIN/` | Windows | Código ativo: quase todo trabalho acontece aqui |
-| `NervOSNUX/` | Linux | Vazio (só `.gitkeep`), planejado |
+| `NervOSWIN/` | Windows | Versão principal: as novidades nascem aqui (é a que roda no servidor) |
+| `NervOSNUX/` | Linux | Cópia adaptada da versão Windows; recebe as novidades depois (ver abaixo) |
 
 A documentação de uso para o usuário final está em `NervOSWIN/LEIAME.md`. Ao mudar comportamento visível
 (abas, permissões, arquivos de dados, variáveis do `iniciar.bat`), **atualize o LEIAME.md** junto.
+
+### Levar mudanças para o `NervOSNUX/`
+A estrutura é a mesma; traga as mudanças com merge de três vias (`git merge-file`), usando como base a versão do
+`NervOSWIN/` que foi portada por último, e não copiando arquivos por cima. O que é diferente de propósito no Linux:
+- `docker.js`: `dockerPath`/`pastaWindows` devolvem o caminho como está; o NervOS não abre o Docker sozinho.
+- `terminal-sistema.js`: Bash/sh, com cada comando no próprio grupo de processos (Ctrl+C encerra os filhos).
+- `sistema.js` + `iniciar.sh`: serviço systemd do usuário; códigos 75 (reiniciar) e 76 (parar) como no `iniciar.bat`.
+- Caminhos: só `/`, e maiúsculas fazem diferença (`rotas/arquivos.js`, `edicao.js`, `normArq` no `app.js`).
+- `rotas/loja.js`: em "Instalados antes", sockets e `/proc`, `/sys`, `/dev`, `/run` são acessos especiais.
+- Aqui dá para testar de verdade no PC Linux (Docker, ou Podman com `DOCKER_HOST`).
 
 ## Ambiente de desenvolvimento
 
@@ -60,11 +70,13 @@ A documentação de uso para o usuário final está em `NervOSWIN/LEIAME.md`. Ao
   e status do Docker Desktop, `traduzirErro`, `dockerPath`), `estados.js` (estado ligado/desligado lembrado dos
   containers), `atualizacoes.js` (atualizar e o `montarConfig`/`trocar` que recriam um container mantendo tudo, com
   `comTrava`), `edicao.js` (editar portas/variáveis/pastas de um container: recria via `atualizacoes`), `loja.js` + `catalogo.js`, `historico.js`, `tarefas.js` (inclui tipos backup e
-  windows), `backup.js`, `lixeira.js`, `atividades.js`, `discos.js`, `sistema.js` (reiniciar/desligar/iniciar com o
+  windows), `backup.js`, `lixeira.js`, `atividades.js`, `discos.js`, `memoria.js` (configuracao de cada container
+  em `instalados.json`, a cada 1 min; nunca apaga quem sumiu, so Desinstalar/Remover/Esquecer; a Loja mostra os
+  que faltam em "Instalados antes" e recria pela rota `/instalados-antes/:nome/reinstalar`), `sistema.js` (reiniciar/desligar/iniciar com o
   Windows, `aoSalvar`, reiniciar/desligar o Windows).
 - Tempo real: `eventos.js` (SSE em `/api/eventos` e logs ao vivo; os avisos não levam dados, o painel busca nas
   rotas normais) e `terminal.js` + `ws.js` (WebSocket feito à mão, ligado no `upgrade` do servidor em
-  `server.js`). `terminal-sistema.js`: PowerShell/cmd do Windows, só perfil admin e com a senha pedida de novo
+  `server.js`). `terminal-sistema.js`: PowerShell/cmd do Windows, só com a permissão `sistema.terminal` e com a senha pedida de novo
   (não relaxar: ele passa por cima de todas as proteções do painel). Conexões longas usam `auth.usuarioDoToken` e reconferem a sessão/permissão periodicamente.
 - `bibliotecas/*.json`: bibliotecas locais da loja (formato Portainer v2/v3 + extensões do NervOS: campo `nome`,
   `"web": "8443:https"`, faixas de porta `"25500-25600:25500-25600/tcp"`).

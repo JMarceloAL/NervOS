@@ -26,9 +26,18 @@ router.post('/sistema/reiniciar', exigir('sistema.gerenciar'), (req, res) => {
   setTimeout(() => sistema.reiniciar(), 300);   // responde antes de sair
 });
 
+// para o NervOS de vez: o painel sai do ar e so volta abrindo o iniciar.sh no servidor
+router.post('/sistema/parar', exigir('sistema.gerenciar'), rota((req, res) => {
+  if (sistema.modo() === 'pm2') throw erro(400, 'O NervOS está rodando pelo pm2, que abre ele de novo sozinho. Use "pm2 stop" no servidor.');
+  console.log(`[NervOS] parada pedida por ${req.user.usuario}`);
+  atividades.registrar(req.user.usuario, 'sistema', 'parou o NervOS');
+  res.json({ ok: true });
+  setTimeout(() => sistema.parar(), 300);   // responde antes de sair
+}));
+
 router.post('/sistema/inicializacao', exigir('sistema.gerenciar'), rota((req, res) => {
   const r = sistema.definirInicioComWindows(!!req.body.ligar);
-  req.atividade('sistema', `${r ? 'ativou' : 'desativou'} iniciar o NervOS com o Windows`);
+  req.atividade('sistema', `${r ? 'ativou' : 'desativou'} iniciar o NervOS com o sistema`);
   res.json({ iniciaComWindows: r });
 }));
 
@@ -53,7 +62,7 @@ router.post('/sistema/porta', exigir('sistema.gerenciar'), rota(async (req, res)
 // reinicio/desligamento do Windows agendado por uma tarefa: ainda da para cancelar nos 60 s de aviso
 router.post('/sistema/windows/cancelar', exigir('sistema.windows'), rota((req, res) => {
   sistema.cancelarDesligamento();
-  req.atividade('sistema', 'cancelou o reinício/desligamento do Windows');
+  req.atividade('sistema', 'cancelou o reinício/desligamento do servidor');
   res.json({ ok: true });
 }));
 
@@ -67,7 +76,8 @@ const ARQUIVOS = {
   'tarefas.json': { arq: config.ARQ_TAREFAS, tipo: 'lista' },
   'atalhos.json': { arq: config.ARQ_ATALHOS, tipo: 'lista' },
   'nervos.json': { arq: config.ARQ_AJUSTES, tipo: 'objeto' },
-  'estado-containers.json': { arq: config.ARQ_ESTADOS, tipo: 'objeto' }
+  'estado-containers.json': { arq: config.ARQ_ESTADOS, tipo: 'objeto' },
+  'instalados.json': { arq: config.ARQ_INSTALADOS, tipo: 'objeto' }   // memoria dos containers (reinstalar depois de formatar)
 };
 const NOME_BIBLIOTECA = /^[\w .-]{1,80}\.json$/i;
 const soAdmin = req => { if (!req.user.perfil || req.user.perfil.id !== ADMIN) throw erro(403, 'Só o perfil Administrador pode fazer backup ou restaurar a configuração (ela tem as senhas de todos)'); };

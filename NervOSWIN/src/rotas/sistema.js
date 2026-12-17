@@ -76,7 +76,8 @@ const ARQUIVOS = {
   'tarefas.json': { arq: config.ARQ_TAREFAS, tipo: 'lista' },
   'atalhos.json': { arq: config.ARQ_ATALHOS, tipo: 'lista' },
   'nervos.json': { arq: config.ARQ_AJUSTES, tipo: 'objeto' },
-  'estado-containers.json': { arq: config.ARQ_ESTADOS, tipo: 'objeto' }
+  'estado-containers.json': { arq: config.ARQ_ESTADOS, tipo: 'objeto' },
+  'instalados.json': { arq: config.ARQ_INSTALADOS, tipo: 'objeto' }   // memoria dos containers (reinstalar depois de formatar)
 };
 const NOME_BIBLIOTECA = /^[\w .-]{1,80}\.json$/i;
 const soAdmin = req => { if (!req.user.perfil || req.user.perfil.id !== ADMIN) throw erro(403, 'Só o perfil Administrador pode fazer backup ou restaurar a configuração (ela tem as senhas de todos)'); };

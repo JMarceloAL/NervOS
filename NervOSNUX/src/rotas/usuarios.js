@@ -22,6 +22,11 @@ const garantirAdmin = d => {
 // so o Administrador cria, edita ou da o perfil Administrador: senao quem gerencia usuarios viraria admin
 // (e ganharia a pasta do NervOS, que e protegida)
 const soAdmin = (req, msg) => { if (!req.user.perfil || req.user.perfil.id !== ADMIN) throw erro(403, msg); };
+// permissoes extras liberadas direto no usuario (hoje so o terminal do servidor); so o Administrador concede
+const permissoesExtraValidas = (body) => [...new Set((Array.isArray(body.permissoesExtra) ? body.permissoesExtra : []).filter(p => IDS.has(p)))];
+// o terminal do servidor da controle total: so o Administrador coloca essa permissao num perfil ou da a alguem um perfil que a tem
+const temTerminal = p => !!p && p.permissoes.includes('sistema.terminal');
+const soAdminTerminal = (req, novo, antigo) => { if (temTerminal(novo) && !temTerminal(antigo)) soAdmin(req, 'Só um Administrador pode liberar o terminal do servidor'); };
 const validarPerfilDados = (body) => {
   const nome = String(body.nome || '').trim();
   if (nome.length < 2 || nome.length > 40) throw erro(400, 'Nome do perfil: de 2 a 40 caracteres');
@@ -34,7 +39,7 @@ const validarPerfilDados = (body) => {
   if (ruim) throw erro(400, `${ruim} não é um disco do sistema`);
   const brutas = lista(body.pastas);
   const relativa = brutas.find(p => !path.isAbsolute(p));
-  if (relativa) throw erro(400, `Use o caminho completo da pasta (ex.: D:\\Compartilhado), não "${relativa}"`);
+  if (relativa) throw erro(400, `Use o caminho completo da pasta (ex.: /srv/compartilhado), não "${relativa}"`);
   const pastas = brutas.map(p => path.resolve(p)).filter(p => !ds.some(d => dentroDe(p, d)));   // pasta em disco ja liberado e redundante
   // apps: null = todos; { containers: [...], projetos: [...] } = so esses (por nome)
   let apps = null;
@@ -118,6 +123,7 @@ router.post('/perfis', rota((req, res) => {
   const dados = validarPerfilDados(req.body);
   const id = slug(dados.nome);
   if (!id) throw erro(400, 'Nome do perfil inválido');
+  soAdminTerminal(req, dados);
   const perfil = store.atualizar(d => {
     if (d.perfis.some(p => p.id === id)) throw erro(409, 'Já existe um perfil com esse nome');
     const p = { id, ...dados };
@@ -134,6 +140,7 @@ router.put('/perfis/:id', rota((req, res) => {
     const p = d.perfis.find(x => x.id === req.params.id);
     if (!p) throw erro(404, 'Perfil não encontrado');
     if (p.sistema) throw erro(403, 'O perfil Administrador é fixo e sempre tem todas as permissões');
+    soAdminTerminal(req, dados, p);
     return Object.assign(p, dados);   // o id continua o mesmo, entao os usuarios seguem ligados
   });
   req.atividade('usuarios', `editou o perfil ${perfil.nome}`);
@@ -161,11 +168,16 @@ router.post('/usuarios', rota((req, res) => {
   if (!USUARIO.test(usuario)) throw erro(400, 'Usuário: 2 a 32 caracteres (letras minúsculas, números, ponto, hífen ou _)');
   auth.validarSenha(req.body.senha);
   if (req.body.perfil === ADMIN) soAdmin(req, 'Só um Administrador pode criar outro administrador');
+  const extra = permissoesExtraValidas(req.body);
+  if (extra.length) soAdmin(req, 'Só um Administrador pode liberar permissões extras (como o terminal do servidor) para outro usuário');
   const novo = store.atualizar(d => {
     if (d.usuarios.some(u => u.usuario === usuario)) throw erro(409, 'Esse usuário já existe');
-    if (!d.perfis.some(p => p.id === req.body.perfil)) throw erro(400, 'Escolha um perfil válido');
+    const doPerfil = d.perfis.find(p => p.id === req.body.perfil);
+    if (!doPerfil) throw erro(400, 'Escolha um perfil válido');
+    soAdminTerminal(req, doPerfil);
     const u = { usuario, perfil: req.body.perfil, hash: auth.hashSenha(req.body.senha), ativo: req.body.ativo !== false, criadoEm: new Date().toISOString() };
     if (req.body.trocarSenha !== false) u.trocarSenha = true;   // a senha foi escolhida por outra pessoa: troca no 1o acesso
+    if (extra.length) u.permissoesExtra = extra;
     d.usuarios.push(u);
     return u;
   });
@@ -198,13 +210,17 @@ router.put('/usuarios/:usuario', rota((req, res) => {
   const { perfil, senha, ativo } = req.body;
   if (senha) auth.validarSenha(senha);
   const eu = req.params.usuario === req.user.usuario;
+  const extra = req.body.permissoesExtra !== undefined ? permissoesExtraValidas(req.body) : undefined;
+  if (extra !== undefined) soAdmin(req, 'Só um Administrador pode liberar permissões extras (como o terminal do servidor) para outro usuário');
   const u = store.atualizar(d => {
     const u = d.usuarios.find(x => x.usuario === req.params.usuario);
     if (!u) throw erro(404, 'Usuário não encontrado');
     if (u.perfil === ADMIN) soAdmin(req, 'Só um Administrador pode alterar a conta de um administrador');
     if (perfil === ADMIN) soAdmin(req, 'Só um Administrador pode dar o perfil Administrador');
     if (perfil !== undefined) {
-      if (!d.perfis.some(p => p.id === perfil)) throw erro(400, 'Escolha um perfil válido');
+      const doPerfil = d.perfis.find(p => p.id === perfil);
+      if (!doPerfil) throw erro(400, 'Escolha um perfil válido');
+      soAdminTerminal(req, doPerfil, d.perfis.find(p => p.id === u.perfil));
       u.perfil = perfil;
     }
     if (ativo !== undefined) {
@@ -216,6 +232,7 @@ router.put('/usuarios/:usuario', rota((req, res) => {
       // senha redefinida por outra pessoa: pede para o dono criar a dele no proximo acesso
       if (req.body.trocarSenha && !eu) u.trocarSenha = true; else delete u.trocarSenha;
     }
+    if (extra !== undefined) { if (extra.length) u.permissoesExtra = extra; else delete u.permissoesExtra; }
     garantirAdmin(d);
     return u;
   });

@@ -1,12 +1,15 @@
-// Loja de apps: catalogo (com bibliotecas importadas) e instalacao no Docker Desktop
+// Loja de apps: catalogo (com bibliotecas importadas) e instalacao no Docker
 const router = require('express').Router();
-const fs = require('fs'), crypto = require('crypto');
+const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const loja = require('../loja');
+const discos = require('../discos');
 const { docker, puxarImagem, traduzirErro, dockerPath } = require('../docker');
-const { exigir } = require('../auth');
+const { exigir, podeApp, ADMIN } = require('../auth');
 const estados = require('../estados');
 const atividades = require('../atividades');
-const { rota, erro, seguro, semProtegida } = require('../util');
+const memoria = require('../memoria');
+const { atualizavel } = require('../atualizacoes');
+const { rota, erro, seguro, ehRaiz, dentroDe, protegido, contemProtegida, semProtegida, naLixeira } = require('../util');
 
 const POR_PAGINA = 48, MAX_POR_PAGINA = 120;   // a tela pede o tamanho da pagina (colunas x 3 linhas)
 const NOME_CONTAINER = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
@@ -41,6 +44,27 @@ router.get('/catalogo', exigir('loja.instalar'), rota(async (req, res) => {
     categorias: Object.entries(contagem).sort((a, b) => b[1] - a[1]).slice(0, 60).map(([nome, n]) => ({ nome, n })),
     bibliotecas: libs.map(b => ({ id: b.id, nome: b.nome, total: b.total }))
   });
+}));
+
+// seletor de pasta dos volumes na instalacao: so pastas, dentro das liberadas para o perfil
+// (quem instala apps pode nao ter a permissao de ver arquivos, por isso uma rota propria)
+const OCULTAS = new Set(['$recycle.bin', 'system volume information']);
+router.get('/loja/pastas', exigir('loja.instalar'), rota((req, res) => {
+  const raizes = req.user.pastas;
+  if (!req.query.p) return res.json({ caminho: '', pai: null, raiz: '', podeUsar: false, itens: raizes.map(r => ({ nome: r, caminho: r, pasta: true, disco: discos.ehDisco(r) })) });
+  const d = seguro(req.query.p, req.user);
+  if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw erro(404, 'Pasta não encontrada');
+  const itens = [], esconder = contemProtegida(d, req.user);
+  for (const n of fs.readdirSync(d)) {
+    try {
+      const f = path.join(d, n);
+      if (OCULTAS.has(n.toLowerCase()) || (esconder && protegido(f, req.user)) || naLixeira(f) || !fs.statSync(f).isDirectory()) continue;
+      itens.push({ nome: n, caminho: f, pasta: true });
+    } catch { }
+  }
+  const raiz = raizes.filter(b => dentroDe(d, b)).sort((a, b) => b.length - a.length)[0] || '';
+  // podeUsar: a instalacao recusa montar uma pasta que contenha a do NervOS
+  res.json({ caminho: d, pai: ehRaiz(d, raizes) ? '' : path.dirname(d), raiz, podeUsar: !contemProtegida(d, req.user), itens: itens.sort((a, b) => a.nome.localeCompare(b.nome)) });
 }));
 
 router.get('/catalogo/app', exigir('loja.instalar'), rota((req, res) => {
@@ -87,7 +111,7 @@ const montar = (a, body, user) => {
     const pasta = String((body.volumes || [])[i] || '').trim();
     const ro = v.somenteLeitura ? ':ro' : '';
     if (!pasta) return `${nome}_${i}:${v.container}${ro}`;   // volume do Docker (dados ficam mesmo removendo o container)
-    const p = semProtegida(seguro(pasta, user), user);   // montar D:\Server levaria a pasta do NervOS junto
+    const p = semProtegida(seguro(pasta, user), user);   // montar /srv levaria a pasta do NervOS junto
     if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw erro(400, `Pasta não encontrada: ${p}`);
     return `${dockerPath(p)}:${v.container}${ro}`;
   });
@@ -141,6 +165,7 @@ router.post('/instalar', exigir('loja.instalar'), rota(async (req, res) => {
       catch (e) { await c.remove({ force: true }).catch(() => { }); throw new Error('Não foi possível iniciar (porta em uso?): ' + (e.json && e.json.message || e.message)); }
       job.fase = 'concluido';
       estados.definir(nome, 'ligado');
+      memoria.lembrarLogo();
       atividades.registrar(job.usuario, 'loja', `instalou ${a.nome} como "${nome}"`);
     } catch (e) {
       job.fase = 'erro';
@@ -153,6 +178,127 @@ router.post('/instalar', exigir('loja.instalar'), rota(async (req, res) => {
 }));
 
 router.get('/instalacoes', exigir('loja.instalar'), (req, res) => res.json([...jobs.values()].sort((a, b) => b.inicio - a.inicio)));
+
+// ---- instalados antes: containers que o NervOS lembra (src/memoria.js) e que nao existem mais no Docker ----
+// (ex.: depois de formatar o servidor ou reinstalar o Docker). Reinstalar recria igual: mesma imagem,
+// portas, variaveis, pastas do PC, volumes (vazios se o Docker foi apagado) e redes.
+const ehAdmin = user => !!user.perfil && user.perfil.id === ADMIN;
+// origem e destino de um bind "origem:/destino[:opcoes]"
+const partesBind = b => { const m = /^(.*):(\/[^:]*)(?::[a-z,]+)?$/i.exec(b); return m ? { origem: m[1], destino: m[2] } : { origem: '', destino: b }; };
+// no Linux toda pasta do servidor comeca com "/". Sockets (ex.: docker.sock) e as pastas do kernel dao controle do
+// servidor inteiro: sao acessos especiais, nao dados
+const ESPECIAL = /^\/(proc|sys|dev|run|var\/run)(\/|$)|\.sock$/;
+const ehPastaPC = o => o.startsWith('/') && !ESPECIAL.test(path.resolve(o));
+
+// o que o container usa do PC: pastas do servidor, volumes do Docker e acessos especiais (so o Administrador recria)
+const analisar = e => {
+  const h = e.opcoes.hostConfig || {}, pastas = [], volumes = [], especiais = [];
+  const origens = [...(h.Binds || []).map(partesBind), ...(h.Mounts || []).filter(m => m.Type === 'bind' || m.Type === 'volume').map(m => ({ origem: m.Type === 'volume' ? m.Source || '' : m.Source, destino: m.Target, volume: m.Type === 'volume' }))];
+  for (const { origem, destino, volume } of origens) {
+    if (!origem) continue;
+    if (!volume && ehPastaPC(origem)) pastas.push({ pasta: path.resolve(origem), destino });
+    else if (!volume && origem.startsWith('/')) especiais.push(`acesso ao sistema ${origem}`);   // ex.: /var/run/docker.sock
+    else volumes.push(origem);
+  }
+  if (h.PidMode === 'host' || h.IpcMode === 'host' || h.UsernsMode === 'host') especiais.push('processos do host');
+  if ((h.CapAdd || []).length) especiais.push(`permissões extras (${h.CapAdd.join(', ')})`);
+  if ((h.Devices || []).length) especiais.push('dispositivos do host');
+  if (/^container:/.test(h.NetworkMode || '')) especiais.push('rede de outro container');
+  const portas = Object.entries(h.PortBindings || {}).flatMap(([p, l]) => (l || []).filter(b => b.HostPort).map(b => ({ pc: Number(b.HostPort), app: p })));
+  return { pastas, volumes, especiais, portas, privilegiado: !!h.Privileged, redeHost: h.NetworkMode === 'host' };
+};
+
+router.get('/instalados-antes', exigir('loja.instalar'), rota(async (req, res) => {
+  let lista;
+  try { lista = await docker.listContainers({ all: true }); } catch (e) { return res.json({ docker: false, itens: [] }); }
+  const existe = new Set(lista.map(c => c.Names[0].slice(1)));
+  const mem = memoria.ler(), apps = loja.todos();
+  const itens = memoria.faltando(lista).filter(e => podeApp(req.user, 'container', e.nome)).map(e => {
+    const a = analisar(e), app = e.app && loja.buscarApp(e.app);
+    return {
+      origem: 'memoria', nome: e.nome, imagem: e.imagem, app: app ? app.nome : '', chave: app ? app.chave : '', logo: app ? app.logo : '',
+      compose: e.compose, ligado: e.ligado, lembradoEm: e.lembradoEm, portas: a.portas, volumes: a.volumes, redeHost: a.redeHost,
+      pastas: a.pastas.map(p => ({ ...p, existe: fs.existsSync(p.pasta) })), especiais: a.especiais, privilegiado: a.privilegiado,
+      reinstalavel: atualizavel(e.imagem), soAdmin: a.especiais.length > 0
+    };
+  });
+  // instalados pela Loja antes desta memoria existir: so o app e o nome (a configuracao escolhida nao foi guardada)
+  for (const [nome, h] of atividades.instalacoes()) {
+    if (existe.has(nome) || mem[nome] || !podeApp(req.user, 'container', nome)) continue;
+    const app = apps.find(a => a.nome === h.app && a.biblioteca === loja.PROPRIA) || apps.find(a => a.nome === h.app);
+    if (app) itens.push({ origem: 'historico', nome, app: app.nome, chave: app.chave, logo: app.logo, imagem: app.imagem, lembradoEm: h.em });
+  }
+  res.json({ docker: true, itens: itens.sort((a, b) => a.nome.localeCompare(b.nome)) });
+}));
+
+router.post('/instalados-antes/:nome/reinstalar', exigir('loja.instalar'), rota(async (req, res) => {
+  const nome = req.params.nome, e = memoria.ler()[nome];
+  if (!NOME_CONTAINER.test(nome) || !e || e.esquecido) throw erro(404, 'O NervOS não tem a configuração deste container');
+  if (!podeApp(req.user, 'container', nome)) throw erro(403, 'Seu perfil não tem acesso a este container');
+  if (!atualizavel(e.imagem)) throw erro(400, 'Este container usava uma imagem sem nome e versão: não dá para baixar de novo');
+  const a = analisar(e);
+  if (a.especiais.length && !ehAdmin(req.user)) throw erro(403, `Só o Administrador pode reinstalar este container: ele usa ${a.especiais.join(', ')}`);
+  if (a.privilegiado && !req.body.confirmarPrivilegiado) throw erro(400, 'Este container usava modo privilegiado: confirme para reinstalar');
+  for (const p of a.pastas) {
+    const ok = semProtegida(seguro(p.pasta, req.user), req.user);   // mesmas regras da instalacao pela Loja
+    if (!fs.existsSync(ok)) throw erro(400, `A pasta ${ok} (usada em ${p.destino}) não existe mais. Crie a pasta ou instale pela Loja escolhendo outra.`);
+  }
+  if ([...jobs.values()].some(j => !j.fim && j.container === nome)) throw erro(409, `"${nome}" já está sendo instalado`);
+  let lista;
+  try { lista = await docker.listContainers({ all: true }); } catch (x) { throw traduzirErro(x); }
+  if (lista.some(c => c.Names.includes('/' + nome))) throw erro(409, `Já existe um container "${nome}"`);
+  if (e.ligado) {
+    const usadas = new Set(a.portas.map(p => `${p.pc}/${p.app.split('/')[1] || 'tcp'}`));
+    for (const c of lista.filter(c => c.State === 'running')) {
+      const p = c.Ports.find(p => p.PublicPort && usadas.has(`${p.PublicPort}/${p.Type}`));
+      if (p) throw erro(409, `A porta ${p.PublicPort}/${p.Type} já é usada por "${c.Names[0].slice(1)}". Pare ele ou instale pela Loja com outra porta.`);
+    }
+  }
+
+  const job = { id: crypto.randomBytes(6).toString('hex'), chave: e.app || '', app: e.app && (loja.buscarApp(e.app) || {}).nome || e.imagem, container: nome, fase: 'baixando', progresso: 0, erro: null, usuario: req.user.usuario, inicio: Date.now(), fim: null, reinstalar: true };
+  jobs.set(job.id, job);
+  (async () => {
+    let c;
+    try {
+      // imagem feita no proprio PC nao baixa: se ainda existir, usa a que esta aqui
+      try { await puxarImagem(e.imagem, p => { job.progresso = p; }); }
+      catch (x) { if (!(await docker.getImage(e.imagem).inspect().catch(() => null))) throw x; }
+      job.fase = 'criando'; job.progresso = 100;
+      for (const r of e.redes || []) {
+        const existeRede = await docker.getNetwork(r.nome).inspect().then(() => true, () => false);
+        if (!existeRede) await docker.createNetwork({ Name: r.nome, Driver: 'bridge', CheckDuplicate: true });
+      }
+      const { config: cfg, hostConfig, networking } = e.opcoes;
+      c = await docker.createContainer({ ...cfg, name: nome, HostConfig: hostConfig, NetworkingConfig: networking });
+      const primeira = networking && Object.keys(networking.EndpointsConfig || {})[0];
+      for (const r of (e.redes || []).filter(r => r.nome !== primeira)) await docker.getNetwork(r.nome).connect({ Container: c.id, EndpointConfig: { Aliases: r.aliases } }).catch(() => { });
+      if (e.ligado) {
+        job.fase = 'iniciando';
+        try { await c.start(); }
+        catch (x) { await c.remove({ force: true }).catch(() => { }); throw new Error('Não foi possível iniciar (porta em uso?): ' + (x.json && x.json.message || x.message)); }
+      }
+      job.fase = 'concluido';
+      estados.definir(nome, e.ligado ? 'ligado' : 'desligado');
+      memoria.lembrarLogo();
+      atividades.registrar(job.usuario, 'loja', `reinstalou o container "${nome}" (${e.imagem}) com a configuração lembrada`);
+    } catch (x) {
+      job.fase = 'erro';
+      job.erro = traduzirErro(x).message.replace(/^\(HTTP code \d+\)[^-]*- /, '');
+      atividades.registrar(job.usuario, 'loja', `falhou ao reinstalar o container "${nome}": ${job.erro}`, false);
+      console.log(`[loja] falha ao reinstalar ${nome}: ${job.erro}`);
+    } finally { job.fim = Date.now(); }
+  })();
+  res.json(job);
+}));
+
+router.delete('/instalados-antes/:nome', exigir('loja.instalar'), rota((req, res) => {
+  const nome = req.params.nome;
+  if (!NOME_CONTAINER.test(nome)) throw erro(400, 'Nome inválido');
+  if (!podeApp(req.user, 'container', nome)) throw erro(403, 'Seu perfil não tem acesso a este container');
+  memoria.marcarEsquecido(nome);
+  req.atividade('loja', `esqueceu o container "${nome}" (não aparece mais para reinstalar)`);
+  res.json({ ok: true });
+}));
 
 // ---- bibliotecas ----
 router.get('/lojas', exigir('loja.instalar'), (req, res) => res.json({ bibliotecas: loja.bibliotecas(), sugestoes: loja.SUGESTOES }));

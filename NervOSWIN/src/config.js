@@ -45,6 +45,7 @@ module.exports = {
   ARQ_HISTORICO: path.join(RAIZ, 'historico.json'),
   ARQ_LIXEIRA: path.join(RAIZ, 'lixeira.json'),
   ARQ_ATALHOS: path.join(RAIZ, 'atalhos.json'),
+  ARQ_INSTALADOS: path.join(RAIZ, 'instalados.json'),   // memoria dos containers (src/memoria.js)
   DIR_CACHE: path.join(RAIZ, 'cache'),
   DIR_BIBLIOTECAS: path.join(RAIZ, 'bibliotecas'),
   SESSAO_HORAS: Number(process.env.SESSAO_HORAS) || 12

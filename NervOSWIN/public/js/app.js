@@ -548,6 +548,7 @@ const V = {
                     <div id="lj-jobs"></div>
                     <div data-aviso-docker id="lj-docker"></div>
                 </div>
+                <div id="lj-antes"></div>
                 <div class="lj-janela"><div class="grid" id="lj-lista"><div class=mu>Carregando...</div></div></div>
                 <div class="paginacao" id="lj-pag" role="navigation" aria-label="Páginas da loja"></div>
             </div>`;
@@ -556,7 +557,7 @@ const V = {
         $('#lj-cat').onchange = () => { LOJA.cat = $('#lj-cat').value; LOJA.pag = 1; carregarLoja(); };
         LOJA.pag = 1; JOBS_VISTOS = null;
         timer = setInterval(atualizarJobs, 2000);   // o ir() limpa este timer ao trocar de aba
-        await Promise.all([carregarLoja(), atualizarJobs(), statusDocker().then(mostrarAvisosDocker)]);
+        await Promise.all([carregarLoja(), carregarAntes(), atualizarJobs(), statusDocker().then(mostrarAvisosDocker)]);
         if (DOCKER && DOCKER.abrindo) esperarDocker();
     },
     async projetos() {
@@ -1381,10 +1382,101 @@ async function atualizarJobs() {
     // quando uma instalacao termina, atualiza os cards para marcar "instalado"
     const novos = l.filter(j => j.fim && JOBS_VISTOS && !JOBS_VISTOS.has(j.id));
     JOBS_VISTOS = new Set(l.filter(j => j.fim).map(j => j.id));
-    if (novos.some(j => j.fase === 'concluido')) carregarLoja();
+    if (novos.some(j => j.fase === 'concluido')) { carregarLoja(); carregarAntes(); }
 }
 
-async function modalInstalar(chave) {
+// ---- instalados antes: containers que sumiram do Docker (ex.: Windows formatado) e que o NervOS lembra ----
+let ANTES = [];
+const cardAntes = i => {
+    const memoria = i.origem === 'memoria';
+    const info = memoria ? [
+        i.portas.length && 'Portas ' + i.portas.map(p => p.pc).join(', '),
+        i.pastas.length && 'Pastas ' + i.pastas.map(p => p.pasta + (p.existe ? '' : ' (não existe mais)')).join(', '),
+        i.volumes.length && `${i.volumes.length} volume${i.volumes.length === 1 ? '' : 's'} do Docker`,
+        i.compose && 'docker-compose: ' + i.compose,
+        i.ligado ? 'estava ligado' : 'estava desligado'
+    ].filter(Boolean).join(' · ') : 'Instalado pela Loja antes do NervOS guardar a configuração: instale de novo escolhendo as portas e as pastas.';
+    return `
+    <div class="card app-card">
+        <div class="app-topo">
+            ${logoApp(i)}
+            <div style="min-width:0;"><h3>${esc(i.nome)}</h3><span class="tag" style="margin:0;" title="${esc(i.imagem)}">${esc(i.app || i.imagem)}</span></div>
+        </div>
+        <div class="mu app-desc">${esc(info)}</div>
+        <div class="acoes">
+            ${memoria ? `<button class="btn p" onclick="reinstalarAntigo(${q(i.nome)})" ${i.reinstalavel ? '' : 'disabled title="Imagem sem nome e versão: não dá para baixar de novo"'}>Reinstalar</button>`
+                : `<button class="btn p" onclick="modalInstalar(${q(i.chave)}, ${q(i.nome)})">Instalar</button>`}
+            <button class="btn" onclick="esquecerAntigo(${q(i.nome)})" title="Não mostrar mais aqui">Esquecer</button>
+        </div>
+    </div>`;
+};
+async function carregarAntes() {
+    const el = $('#lj-antes'); if (!el) return;
+    let j; try { j = await api('/api/instalados-antes'); } catch { return; }
+    if (aba !== 'loja' || !$('#lj-antes')) return;
+    ANTES = j.itens;
+    if (!ANTES.length) { el.innerHTML = ''; return; }
+    const todos = ANTES.filter(i => i.origem === 'memoria' && i.reinstalavel);
+    el.innerHTML = `
+        <div class="card" style="min-width:0;">
+            <div class="secao-topo"><h3>Instalados antes <span class="mu">(${ANTES.length})</span></h3>
+                ${todos.length > 1 ? `<button class="btn p" style="margin:0;" onclick="reinstalarTodos()">Reinstalar todos (${todos.length})</button>` : ''}</div>
+            <div class="mu" style="margin-bottom:10px;">Apps que estavam no Docker e não existem mais (ex.: depois de formatar o Windows ou reinstalar o Docker Desktop).
+                <b>Reinstalar</b> recria com a mesma configuração: os dados em pastas do PC voltam; volumes do Docker que foram apagados começam vazios.</div>
+            <div class="grid">${ANTES.map(cardAntes).join('')}</div>
+        </div>`;
+}
+const resumoAntes = i => `
+    <dl class="app-det-info">
+        <dt>Imagem</dt><dd><code>${esc(i.imagem)}</code></dd>
+        <dt>Portas</dt><dd>${i.redeHost ? '<span class="mu">rede do host</span>' : i.portas.length ? i.portas.map(p => `<code>${p.pc}</code> <span class="mu">→ ${esc(p.app)}</span>`).join('<br>') : '<span class="mu">nenhuma</span>'}</dd>
+        ${i.pastas.length ? `<dt>Pastas do PC</dt><dd>${i.pastas.map(p => `<code>${esc(p.pasta)}</code> <span class="mu">→ ${esc(p.destino)}</span>${p.existe ? '' : ' <b style="color:var(--rd);">não existe mais</b>'}`).join('<br>')}</dd>` : ''}
+        ${i.volumes.length ? `<dt>Volumes</dt><dd>${i.volumes.map(v => `<code>${esc(v)}</code>`).join('<br>')}</dd>` : ''}
+    </dl>`;
+async function reinstalarAntigo(nome) {
+    const i = ANTES.find(x => x.nome === nome); if (!i) return;
+    await statusDocker();
+    modalConfirmar('Reinstalar ' + nome, `
+        <div data-aviso-docker>${avisoDocker(DOCKER)}</div>
+        <p>Recria <b>${esc(nome)}</b> como estava, baixando a imagem de novo.</p>
+        ${resumoAntes(i)}
+        ${i.volumes.length ? '<p class="mu">Se o Docker foi apagado (ex.: Windows formatado), os volumes voltam <b>vazios</b>: só as pastas do PC mantêm os dados.</p>' : ''}
+        ${i.especiais.length ? `<p class="aviso-txt">⚠ Usa ${esc(i.especiais.join(', '))}: só o Administrador pode reinstalar.</p>` : ''}
+        ${i.privilegiado ? '<label class="check aviso"><input id="in-priv" type="checkbox"> <span>Este container usava <b>modo privilegiado</b> (acesso total à máquina virtual do Docker). Entendo o risco.</span></label>' : ''}
+        <p class="mu">${i.ligado ? 'Ele será ligado no fim.' : 'Estava desligado: será criado sem ligar.'}</p>`,
+        'Reinstalar', async () => {
+            await api(`/api/instalados-antes/${encodeURIComponent(nome)}/reinstalar`, { method: 'POST', body: JSON.stringify({ confirmarPrivilegiado: !!($('#in-priv') || {}).checked }) });
+            atualizarJobs();
+        }, 'modal-md');
+}
+async function reinstalarTodos() {
+    const l = ANTES.filter(i => i.origem === 'memoria' && i.reinstalavel); if (!l.length) return;
+    const priv = l.filter(i => i.privilegiado), vols = l.some(i => i.volumes.length);
+    await statusDocker();
+    modalConfirmar('Reinstalar todos', `
+        <div data-aviso-docker>${avisoDocker(DOCKER)}</div>
+        <p>Recria estes ${l.length} containers com a configuração lembrada:</p>
+        <p>${l.map(i => `<code>${esc(i.nome)}</code>`).join(' ')}</p>
+        ${vols ? '<p class="mu">Volumes do Docker que foram apagados voltam <b>vazios</b>: só as pastas do PC mantêm os dados.</p>' : ''}
+        ${priv.length ? `<label class="check aviso"><input id="in-priv" type="checkbox"> <span>${priv.map(i => esc(i.nome)).join(', ')} usava${priv.length > 1 ? 'm' : ''} <b>modo privilegiado</b>. Entendo o risco.</span></label>` : ''}`,
+        'Reinstalar todos', async () => {
+            const confirmarPrivilegiado = !!($('#in-priv') || {}).checked, falhas = [];
+            for (const i of l) {
+                try { await api(`/api/instalados-antes/${encodeURIComponent(i.nome)}/reinstalar`, { method: 'POST', body: JSON.stringify({ confirmarPrivilegiado }) }); }
+                catch (e) { if (e) falhas.push(`${i.nome}: ${e.message}`); }
+            }
+            atualizarJobs();
+            if (falhas.length) { carregarAntes(); throw new Error(`Não iniciados: ${falhas.join(' | ')}`); }
+        }, 'modal-md');
+}
+function esquecerAntigo(nome) {
+    modalConfirmar('Esquecer ' + nome, `<p><b>${esc(nome)}</b> sai da lista "Instalados antes" e a configuração lembrada é apagada.</p><p class="mu">Nada no Docker nem nas pastas do PC é mexido.</p>`, 'Esquecer', async () => {
+        await api(`/api/instalados-antes/${encodeURIComponent(nome)}`, { method: 'DELETE' });
+        carregarAntes();
+    });
+}
+
+async function modalInstalar(chave, nomeSugerido) {
     let a;
     try { a = await api('/api/catalogo/app?chave=' + encodeURIComponent(chave)); } catch (e) { if (e) alert(e.message); return; }
     const envVis = a.env.filter(e => !e.fixo);
@@ -1395,7 +1487,7 @@ async function modalInstalar(chave) {
         ${a.desc ? `<p class="mu app-desc" title="A descrição completa fica nos detalhes do app">${esc(a.desc)}</p>` : ''}
         ${a.nota ? `<details class="nota"><summary>Notas do autor</summary><div class="mu">${esc(a.nota)}</div></details>` : ''}
         <label class="mu">Nome do container</label>
-        <input id="in-nome" value="${esc(a.id)}" autocomplete="off">
+        <input id="in-nome" value="${esc(nomeSugerido || a.id)}" autocomplete="off">
         ${a.rede === 'host' ? '<p class="mu">Este app usa a rede do host: as portas não são mapeadas.</p>' : a.portas.length ? `
             <div class="sec">Portas <span class="mu">porta no PC para cada porta do app (vazio = não publica)</span></div>
             <div class="form-grid">${a.portas.map((p, i) => p.qtd > 1

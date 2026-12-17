@@ -24,6 +24,9 @@ const garantirAdmin = d => {
 const soAdmin = (req, msg) => { if (!req.user.perfil || req.user.perfil.id !== ADMIN) throw erro(403, msg); };
 // permissoes extras liberadas direto no usuario (hoje so o terminal do Windows); so o Administrador concede
 const permissoesExtraValidas = (body) => [...new Set((Array.isArray(body.permissoesExtra) ? body.permissoesExtra : []).filter(p => IDS.has(p)))];
+// o terminal do Windows da controle total: so o Administrador coloca essa permissao num perfil ou da a alguem um perfil que a tem
+const temTerminal = p => !!p && p.permissoes.includes('sistema.terminal');
+const soAdminTerminal = (req, novo, antigo) => { if (temTerminal(novo) && !temTerminal(antigo)) soAdmin(req, 'Só um Administrador pode liberar o terminal do Windows'); };
 const validarPerfilDados = (body) => {
   const nome = String(body.nome || '').trim();
   if (nome.length < 2 || nome.length > 40) throw erro(400, 'Nome do perfil: de 2 a 40 caracteres');
@@ -120,6 +123,7 @@ router.post('/perfis', rota((req, res) => {
   const dados = validarPerfilDados(req.body);
   const id = slug(dados.nome);
   if (!id) throw erro(400, 'Nome do perfil inválido');
+  soAdminTerminal(req, dados);
   const perfil = store.atualizar(d => {
     if (d.perfis.some(p => p.id === id)) throw erro(409, 'Já existe um perfil com esse nome');
     const p = { id, ...dados };
@@ -136,6 +140,7 @@ router.put('/perfis/:id', rota((req, res) => {
     const p = d.perfis.find(x => x.id === req.params.id);
     if (!p) throw erro(404, 'Perfil não encontrado');
     if (p.sistema) throw erro(403, 'O perfil Administrador é fixo e sempre tem todas as permissões');
+    soAdminTerminal(req, dados, p);
     return Object.assign(p, dados);   // o id continua o mesmo, entao os usuarios seguem ligados
   });
   req.atividade('usuarios', `editou o perfil ${perfil.nome}`);
@@ -167,7 +172,9 @@ router.post('/usuarios', rota((req, res) => {
   if (extra.length) soAdmin(req, 'Só um Administrador pode liberar permissões extras (como o terminal do Windows) para outro usuário');
   const novo = store.atualizar(d => {
     if (d.usuarios.some(u => u.usuario === usuario)) throw erro(409, 'Esse usuário já existe');
-    if (!d.perfis.some(p => p.id === req.body.perfil)) throw erro(400, 'Escolha um perfil válido');
+    const doPerfil = d.perfis.find(p => p.id === req.body.perfil);
+    if (!doPerfil) throw erro(400, 'Escolha um perfil válido');
+    soAdminTerminal(req, doPerfil);
     const u = { usuario, perfil: req.body.perfil, hash: auth.hashSenha(req.body.senha), ativo: req.body.ativo !== false, criadoEm: new Date().toISOString() };
     if (req.body.trocarSenha !== false) u.trocarSenha = true;   // a senha foi escolhida por outra pessoa: troca no 1o acesso
     if (extra.length) u.permissoesExtra = extra;
@@ -211,7 +218,9 @@ router.put('/usuarios/:usuario', rota((req, res) => {
     if (u.perfil === ADMIN) soAdmin(req, 'Só um Administrador pode alterar a conta de um administrador');
     if (perfil === ADMIN) soAdmin(req, 'Só um Administrador pode dar o perfil Administrador');
     if (perfil !== undefined) {
-      if (!d.perfis.some(p => p.id === perfil)) throw erro(400, 'Escolha um perfil válido');
+      const doPerfil = d.perfis.find(p => p.id === perfil);
+      if (!doPerfil) throw erro(400, 'Escolha um perfil válido');
+      soAdminTerminal(req, doPerfil, d.perfis.find(p => p.id === u.perfil));
       u.perfil = perfil;
     }
     if (ativo !== undefined) {

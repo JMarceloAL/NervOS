@@ -170,7 +170,7 @@ Permissão **sensível** "Abrir o terminal dos containers": quem tem pode fazer 
 (e com pastas do PC montadas, nelas também). Abrir o terminal fica no registro de atividades. A conexão fecha
 sozinha se a pessoa sair, trocar a senha ou perder a permissão. Até 8 terminais de container abertos por usuário.
 
-## Terminal do Windows (aba **Terminal**, só o perfil Administrador)
+## Terminal do Windows (aba **Terminal**)
 Abre um **PowerShell** ou **Prompt de Comando** do servidor no navegador, para resolver algo no Windows sem precisar
 de acesso remoto. Os comandos rodam com a conta que abriu o NervOS e **não passam pelas proteções do painel**
 (pastas liberadas, pasta do NervOS, processos críticos): use só quando precisar.
@@ -186,8 +186,8 @@ de acesso remoto. Os comandos rodam com a conta que abriu o NervOS e **não pass
   `cd`, `pushd` e `rd` só aparecem pastas. Com várias opções, a lista aparece na tela e cada Tab passa para a próxima
   (Shift+Tab volta). Se nenhum nome começar com o texto, procura nomes que tenham o texto em qualquer parte.
 - **Ctrl+C** interrompe o comando que está rodando; a pasta atual continua a mesma.
-- A conexão fecha se você sair, trocar a senha ou deixar de ser Administrador; ao fechar a janela ou o NervOS,
-  o shell e os programas abertos por ele são encerrados. Até 2 terminais do Windows por usuário.
+- A conexão fecha se você sair, trocar a senha ou perder a permissão; ao fechar a janela ou o NervOS,
+  o shell e os programas abertos por ele são encerrados.
 
 ## Imagens, volumes e redes do Docker
 Na aba Containers, **Imagens e volumes** mostra o espaço usado pelo Docker (imagens, volumes, containers e cache)
@@ -231,7 +231,7 @@ Só para perfis com acesso a todos os apps.
 - Permissões marcadas como **sensível** (gerenciar projetos, encerrar processos, gerenciar usuários, terminal dos
   containers, limpar o Docker, reiniciar o Windows...) dão controle praticamente total do servidor: libere só para quem confia.
 - 5 senhas erradas seguidas bloqueiam o IP por 1 minuto (o tempo dobra a cada nova tentativa, até 15 min).
-- Sessões duram 12 horas sem uso (`SESSAO_HORAS` no `iniciar.bat` muda isso). Reiniciar o NervOS desloga todos.
+- Sessões duram 12 horas sem uso (`SESSAO_HORAS` no `iniciar.bat` muda isso). Reiniciar o NervOS não desloga ninguém.
 
 **Esqueci a senha do administrador:** feche o NervOS, renomeie o `usuarios.json`
 (ex.: `usuarios.json.old`) e abra de novo pelo `iniciar.bat`. Ele pergunta um novo administrador no terminal
@@ -251,6 +251,7 @@ Só para perfis com acesso a todos os apps.
 - `src/lixeira.js`: lixeira dos arquivos apagados pelo painel
 - `src/eventos.js`: tempo real (Server-Sent Events); `src/terminal.js` + `src/ws.js`: terminal dos containers (WebSocket);
   `src/terminal-sistema.js`: terminal do Windows (PowerShell/cmd)
+- `src/edicao.js`: editar containers; `src/memoria.js`: containers lembrados (Instalados antes)
 - `src/atualizacoes.js`: atualizar containers; `src/zip.js`: baixar pastas como .zip
 - `src/docker.js`: conexão com o Docker Desktop
 - `src/loja.js`, `src/catalogo.js`: bibliotecas da loja e catálogo próprio
@@ -260,6 +261,7 @@ Só para perfis com acesso a todos os apps.
 - `nervos.json`: ajustes feitos pela tela Sistema (ex.: porta)
 - `tarefas.json`, `historico.json`, `atividades.json`: tarefas, dados dos gráficos e registro de atividades
 - `lixeira.json`: índice da lixeira; `atalhos.json`: links extras de Meus apps
+- `instalados.json`: configuração lembrada dos containers (Loja > Instalados antes); `src/memoria.js` cuida dele
 - `cache/`: cópia das bibliotecas baixadas (pode apagar; é baixada de novo)
 - `public/`: telas (`login.html`, `painel.html`), `css/`, `js/`, `img/`
 
@@ -357,6 +359,24 @@ formato do Portainer (v2 ou v3), o padrão usado pela comunidade.
   "Your IP was updated". No NPM, crie o certificado em **SSL Certificates > Add > Let's Encrypt** com
   **Use a DNS Challenge** (DuckDNS, `dns_duckdns_token=SEU_TOKEN`), encaminhe no roteador uma porta alta
   (ex.: 8920) para a 443 do NPM e acesse `https://meunome.duckdns.org:8920`.
+
+### Instalados antes (reinstalar depois de formatar)
+O NervOS guarda a configuração de cada container (imagem, portas, variáveis, pastas do PC, volumes, redes e se
+estava ligado) em `instalados.json`, na pasta dele, atualizada a cada minuto e logo depois de instalar, editar ou
+atualizar. Se os containers sumirem sem ser pelo NervOS (Windows formatado, Docker Desktop reinstalado ou resetado,
+apagado pelo próprio Docker Desktop), eles aparecem no topo da **Loja** em **Instalados antes**:
+- **Reinstalar** recria o container igual (baixa a imagem de novo) e liga se estava ligado; **Reinstalar todos** faz
+  isso com todos de uma vez. Pastas do PC (ex.: `D:\Media`) mantêm os dados; **volumes do Docker apagados voltam
+  vazios** (por isso, para dados importantes, use pastas do PC ou tarefas de **Backup**).
+- Se uma pasta do PC usada não existir mais, a reinstalação avisa e não cria o container.
+- Containers com acessos especiais (ex.: `/var/run/docker.sock`, dispositivos, permissões extras) só o
+  Administrador reinstala; modo privilegiado pede confirmação, como na instalação.
+- Apps instalados pela Loja antes dessa memória existir também aparecem (achados no registro de atividades), mas só
+  com o nome: o botão **Instalar** abre a instalação normal com o nome antigo preenchido.
+- **Esquecer** tira o item da lista. Desinstalar ou Remover um container pelo NervOS também o tira da memória.
+- Projetos Node em Docker (aba Projetos) e containers auxiliares do backup não entram: a aba Projetos já recria os seus.
+- O `instalados.json` vai junto no **backup da configuração**. Ele guarda as variáveis de ambiente dos containers
+  (podem ter senhas de apps), por isso fica na pasta protegida do NervOS.
 
 Para incluir um app no catálogo próprio, adicione um item em `src/catalogo.js`:
 `{ id, nome, desc, imagem, portas: { portaContainer: portaPC }, vol: ["/pasta/dados"] }`

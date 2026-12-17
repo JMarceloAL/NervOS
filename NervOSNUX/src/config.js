@@ -1,9 +1,9 @@
-// Configuracao lida das variaveis de ambiente (definidas no iniciar.bat)
-const fs = require('fs'), path = require('path');
+// Configuracao lida das variaveis de ambiente (definidas no iniciar.sh)
+const fs = require('fs'), path = require('path'), os = require('os');
 
 const RAIZ = path.join(__dirname, '..');
 
-// ajustes feitos pelo painel (Sistema): tem prioridade sobre as variaveis do iniciar.bat
+// ajustes feitos pelo painel (Sistema): tem prioridade sobre as variaveis do iniciar.sh
 const ARQ_AJUSTES = path.join(RAIZ, 'nervos.json');
 let ajustes = {};
 try { if (fs.existsSync(ARQ_AJUSTES)) ajustes = JSON.parse(fs.readFileSync(ARQ_AJUSTES, 'utf8').replace(/^\uFEFF/, '')); }
@@ -30,6 +30,11 @@ module.exports = {
   SENHA_INICIAL: process.env.PAINEL_SENHA || '',
   // pastas liberadas para o navegador de arquivos e o seletor de projetos (ex.: /home;/mnt)
   PASTAS: (process.env.PASTAS || '/').split(';').map(s => s.trim()).filter(Boolean).map(p => path.resolve(p)),
+  // pasta onde o terminal do servidor abre (padrao: a pasta do usuario)
+  PASTA_TERMINAL: (() => {
+    const p = (process.env.PASTA_TERMINAL || '').trim();
+    try { return p && fs.existsSync(p) ? path.resolve(p) : os.homedir(); } catch { return os.homedir(); }
+  })(),
   ARQ_PROJETOS: path.join(RAIZ, 'projetos.json'),
   ARQ_USUARIOS: path.join(RAIZ, 'usuarios.json'),
   ARQ_LOJAS: path.join(RAIZ, 'lojas.json'),
@@ -40,6 +45,7 @@ module.exports = {
   ARQ_HISTORICO: path.join(RAIZ, 'historico.json'),
   ARQ_LIXEIRA: path.join(RAIZ, 'lixeira.json'),
   ARQ_ATALHOS: path.join(RAIZ, 'atalhos.json'),
+  ARQ_INSTALADOS: path.join(RAIZ, 'instalados.json'),   // memoria dos containers (src/memoria.js)
   DIR_CACHE: path.join(RAIZ, 'cache'),
   DIR_BIBLIOTECAS: path.join(RAIZ, 'bibliotecas'),
   SESSAO_HORAS: Number(process.env.SESSAO_HORAS) || 12

@@ -9,6 +9,7 @@ const estados = require('../estados');
 const atualizacoes = require('../atualizacoes');
 const atividades = require('../atividades');
 const eventos = require('../eventos');
+const memoria = require('../memoria');
 const { rota, erro } = require('../util');
 
 const dk = fn => rota(async (req, res) => { try { await fn(req, res); } catch (e) { throw traduzirErro(e); } });
@@ -52,7 +53,7 @@ router.post('/containers/:id/atualizar', exigir('containers.atualizar'), dk(asyn
   const { nome } = await conferir(req, req.params.id);
   const usuario = req.user.usuario;
   res.json(atualizacoes.atualizar(nome, j => {
-    if (j.fase === 'concluido') atividades.registrar(usuario, 'containers', `atualizou o container ${nome}`);
+    if (j.fase === 'concluido') { atividades.registrar(usuario, 'containers', `atualizou o container ${nome}`); memoria.lembrarLogo(); }
     else if (j.fase === 'erro') atividades.registrar(usuario, 'containers', `falhou ao atualizar o container ${nome}: ${j.erro}`, false);
   }));
 }));
@@ -72,6 +73,7 @@ router.put('/containers/:id/config', exigir('containers.editar'), dk(async (req,
   if (r.mudou) {
     if (r.projeto && r.primeiraPorta) require('./projetos').portaDocker(nome, r.primeiraPorta);   // projeto Node em container: o Abrir da aba Projetos usa essa porta
     req.atividade('containers', `editou o container ${nome} (${r.partes.join(', ')})`);
+    memoria.lembrarLogo();
   }
   res.json(r);
 }));
@@ -150,6 +152,7 @@ router.post('/containers/:id/desinstalar', exigir('containers.desinstalar'), dk(
   finally { desinstalando.delete(p.app); }
 
   // o que o NervOS guardava do app (so do que saiu de verdade)
+  memoria.esquecer(saiu);   // desinstalado de proposito: nao aparece na Loja para reinstalar
   const tarefas = require('../tarefas').esquecerApp(saiu, feito.volumes);
   for (const n of p.projetos.filter(n => saiu.includes(n))) require('./projetos').esquecerDocker(n);
   const partes = [`${feito.containers} container${feito.containers === 1 ? '' : 's'}`, `${feito.imagens} imagens`, `${feito.volumes.length} volumes`, `${feito.redes} redes`, tarefas.length && `${tarefas.length} tarefas`].filter(Boolean);
@@ -174,6 +177,7 @@ const acaoContainer = async (nome, acao) => {
   try { await a.fn(docker.getContainer(nome)); }
   catch (e) { if (e.statusCode !== 304) throw traduzirErro(e); }   // 304 = ja estava no estado pedido
   estados.definir(nome, a.estado);   // lembrado para quando o servidor religar
+  if (acao === 'remove') memoria.esquecer(nome);   // removido de proposito: nao aparece na Loja para reinstalar
 };
 router.post('/containers/:id/:acao', dk(async (req, res) => {
   const a = ACOES[req.params.acao];
