@@ -9,6 +9,7 @@ Painel para gerenciar o servidor, os projetos Node e os apps Docker.
    Na **primeira vez** o terminal pergunta o **usuário** e a **senha** do administrador (a senha aparece como `*` ao digitar
    e é pedida duas vezes).
 3. Abra http://localhost:8080 (ou a porta escolhida em Sistema) e entre com esse usuário e senha.
+   Num servidor com tela, o navegador abre sozinho (para não abrir: `NERVOS_SEM_NAVEGADOR=1 ./iniciar.sh`).
 
 Na aba **Arquivos** dá para arrastar arquivos do seu computador para enviar (com barra de progresso),
 baixar uma pasta inteira como `.zip` e pré-visualizar imagens e logs (logs grandes abrem já no final).
@@ -277,7 +278,8 @@ O NervOS funciona sem o Docker: apps do sistema (Projetos), arquivos, processos 
 - **Não instalado**: Início, Containers e Loja mostram um aviso com o link para instalar o Docker.
 - **Instalado mas parado**: o aviso mostra o comando para iniciar (`sudo systemctl start docker`); o NervOS não inicia o
   Docker sozinho. Depois, use **Verificar de novo**.
-- A conta que roda o NervOS precisa ter acesso ao Docker (ex.: `sudo usermod -aG docker SEU_USUARIO` e entrar de novo).
+- **Sem permissão**: a conta que roda o NervOS precisa estar no grupo docker (`sudo usermod -aG docker SEU_USUARIO`). Depois,
+  feche e abra o `./iniciar.sh`: ele já entra no grupo novo, sem precisar sair da sessão.
   Para usar outro socket (ex.: Podman), defina `DOCKER_HOST=unix:///caminho/do/socket`.
 
 ## Loja de apps Docker

@@ -414,7 +414,7 @@ async function statusDocker(atualizar) {
     try { DOCKER = await api('/api/docker/status' + (atualizar ? '?atualizar=1' : '')); } catch (e) { if (e === 0) throw e; }
     return DOCKER;
 }
-const ehErroDocker = e => e && /^(O )?Docker (não )?está/.test(e.message || '');
+const ehErroDocker = e => e && /^((O )?Docker (não )?está|Sem permissão para acessar o Docker)/.test(e.message || '');
 
 const avisoDocker = d => {
     if (!d || d.rodando) return '';
@@ -436,6 +436,15 @@ const avisoDocker = d => {
                 <div class="mu">Pode levar até 1 minuto. Esta tela atualiza sozinha quando ele estiver pronto.</div>
             </div>
             <i class="faixa-carga"></i>
+        </div>`;
+    if (d.semPermissao) return `
+        <div class="aviso-docker">
+            <div class="ad-icone">🐳</div>
+            <div class="ad-texto">
+                <b>Sem permissão para acessar o Docker</b>
+                <div class="mu">A conta que abriu o NervOS não está no grupo docker. No servidor, rode <code>sudo usermod -aG docker USUARIO</code> e abra o NervOS de novo.</div>
+                <div class="acoes">${verificar}</div>
+            </div>
         </div>`;
     return `
         <div class="aviso-docker">
@@ -1975,7 +1984,7 @@ async function modalSistema() {
         : DOCKER.rodando ? `<span class="status-pill" style="margin:0;">rodando</span> <span class="mu">${esc(DOCKER.versao || '')}</span>`
         : DOCKER.abrindo ? '<span class="mu">abrindo…</span>'
         : !DOCKER.instalado ? `<span class="status-pill offline" style="margin:0;">não instalado</span> <a class="link" href="${esc(DOCKER.download)}" target="_blank" rel="noopener">baixar</a>`
-        : `<span class="status-pill offline" style="margin:0;">parado</span>${DOCKER.podeAbrir ? ' <button class="btn" style="margin:0 0 0 8px;" onclick="abrirDocker(this)">Abrir</button>' : ''}`;
+        : `<span class="status-pill offline" style="margin:0;">${DOCKER.semPermissao ? 'sem permissão' : 'parado'}</span>${DOCKER.podeAbrir ? ' <button class="btn" style="margin:0 0 0 8px;" onclick="abrirDocker(this)">Abrir</button>' : ''}`;
     const MODOS = { 'iniciar.sh': 'iniciar.sh (reabre sozinho)', pm2: 'pm2 (reabre sozinho)', direto: 'node direto (reabre em segundo plano)' };
     const sim = v => v === null ? '<span class="mu">não foi possível verificar</span>' : v ? '<span class="status-pill" style="margin:0;">sim</span>' : '<span class="status-pill offline" style="margin:0;">não</span>';
     const lista = l => l.length ? l.map(x => `<span class="tag" style="${x.ligado ? 'border-color:var(--ok);color:var(--ok)' : ''}">${esc(x.nome)}: ${x.ligado ? 'liga' : 'fica desligado'}</span>`).join(' ') : '<span class="mu">nenhum</span>';
