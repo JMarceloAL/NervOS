@@ -11,7 +11,7 @@ const MAX_TEXTO = 2 * 1024 * 1024;
 // apagar/mover/copiar: nem a raiz liberada, nem uma pasta que contenha a do NervOS
 const naoRaiz = (p, req) => { if (ehRaiz(p, req.user.pastas)) throw erro(403, 'Não é possível alterar a pasta raiz liberada'); return semProtegida(p, req.user); };
 
-router.get('/arquivos', exigir('arquivos.ver'), rota((req, res) => {
+router.get('/arquivos', exigir('arquivos.ver'), rota(async (req, res) => {
   const raizes = req.user.pastas;
   // raiz: discos e pastas liberados, com rotulo e uso de cada disco
   if (!req.query.p) return res.json({ caminho: '', pai: null, itens: raizes.map(r => {
@@ -21,7 +21,10 @@ router.get('/arquivos', exigir('arquivos.ver'), rota((req, res) => {
   const d = seguro(req.query.p, req.user);
   if (!fs.existsSync(d)) throw erro(404, 'Pasta não encontrada');
   const itens = [], esconder = contemProtegida(d, req.user);   // pasta que contem a do NervOS: ela some da lista
-  for (const n of fs.readdirSync(d)) { try { const f = path.join(d, n); if ((esconder && protegido(f, req.user)) || naLixeira(f)) continue; const s = fs.statSync(f); itens.push({ nome: n, pasta: s.isDirectory(), tam: s.size, mod: s.mtimeMs, caminho: f }); } catch { } }
+  // assincrono: pasta com milhares de arquivos (ou disco lento) nao trava o painel para os outros
+  await Promise.all((await fsp.readdir(d)).map(async n => {
+    try { const f = path.join(d, n); if ((esconder && protegido(f, req.user)) || naLixeira(f)) return; const s = await fsp.stat(f); itens.push({ nome: n, pasta: s.isDirectory(), tam: s.size, mod: s.mtimeMs, caminho: f }); } catch { }
+  }));
   // raiz: a pasta liberada mais funda que contem d (o painel so deixa clicar no caminho a partir dela)
   const raiz = raizes.filter(b => dentroDe(d, b)).sort((a, b) => b.length - a.length)[0] || '';
   res.json({ caminho: d, pai: ehRaiz(d, raizes) ? '' : path.dirname(d), raiz, itens: itens.sort((a, b) => b.pasta - a.pasta || a.nome.localeCompare(b.nome)) });
@@ -75,6 +78,7 @@ router.get('/arquivos/previa', exigir('arquivos.ver'), rota((req, res) => {
 
 router.get('/texto', exigir('arquivos.ver'), rota((req, res) => {
   const f = seguro(req.query.p, req.user);
+  if (!fs.existsSync(f) || fs.statSync(f).isDirectory()) throw erro(404, 'Arquivo não encontrado');
   const s = fs.statSync(f);
   if (s.size > MAX_TEXTO) throw erro(400, 'Arquivo grande demais para editar (máx. 2 MB)');
   res.json({ texto: fs.readFileSync(f, 'utf8'), modificado: s.mtimeMs });   // modificado: o PUT confere se mudou nesse meio tempo
@@ -86,7 +90,8 @@ router.put('/texto', exigir('arquivos.editar'), rota((req, res) => {
   const { modificado, forcar } = req.body;
   if (modificado !== undefined && !forcar && fs.existsSync(f) && fs.statSync(f).mtimeMs !== modificado)
     throw erro(409, 'Este arquivo foi alterado (por outra pessoa ou programa) depois que você o abriu');
-  fs.writeFileSync(f, req.body.conteudo);
+  if (fs.existsSync(f) && fs.statSync(f).isDirectory()) throw erro(400, 'Esse caminho é uma pasta');
+  try { fs.writeFileSync(f, req.body.conteudo); } catch (e) { throw falhaFs(e); }
   req.atividade('arquivos', `editou ${f}`);
   res.json({ ok: true });
 }));
@@ -94,7 +99,8 @@ router.put('/texto', exigir('arquivos.editar'), rota((req, res) => {
 router.post('/arquivos/pasta', exigir('arquivos.editar'), rota((req, res) => {
   const p = seguro(req.body.p, req.user);
   if (fs.existsSync(p)) throw erro(409, 'Já existe um item com esse nome');
-  fs.mkdirSync(p);
+  if (!fs.existsSync(path.dirname(p))) throw erro(404, 'A pasta onde criar não existe');
+  try { fs.mkdirSync(p); } catch (e) { throw falhaFs(e); }
   req.atividade('arquivos', `criou a pasta ${p}`);
   res.json({ ok: true });
 }));
@@ -171,11 +177,11 @@ router.put('/upload', exigir('arquivos.editar'), rota((req, res) => new Promise(
 })));
 
 // apagar: vai para a lixeira do disco; com definitivo=1 apaga de vez
-router.delete('/arquivos', exigir('arquivos.apagar'), rota((req, res) => {
+router.delete('/arquivos', exigir('arquivos.apagar'), rota(async (req, res) => {
   const alvo = naoRaiz(seguro(req.query.p, req.user), req);
   if (!fs.existsSync(alvo)) throw erro(404, 'Item não encontrado (talvez já tenha sido apagado)');
   if (req.query.definitivo === '1') {
-    fs.rmSync(alvo, { recursive: true });
+    try { await fsp.rm(alvo, { recursive: true }); } catch (e) { throw falhaFs(e); }   // pasta enorme nao trava o painel
     req.atividade('arquivos', `apagou de vez ${alvo}`);
   } else {
     lixeira.mover(alvo, req.user.usuario);
@@ -191,13 +197,13 @@ router.post('/lixeira/:id/restaurar', exigir('arquivos.apagar'), rota((req, res)
   req.atividade('arquivos', `restaurou da lixeira ${i.original}`);
   res.json({ ok: true, caminho: i.original });
 }));
-router.delete('/lixeira/:id', exigir('arquivos.apagar'), rota((req, res) => {
-  const i = lixeira.apagarDeVez(req.params.id, req.user);
+router.delete('/lixeira/:id', exigir('arquivos.apagar'), rota(async (req, res) => {
+  const i = await lixeira.apagarDeVez(req.params.id, req.user);
   req.atividade('arquivos', `apagou de vez da lixeira ${i.original}`);
   res.json({ ok: true });
 }));
-router.delete('/lixeira', exigir('arquivos.apagar'), rota((req, res) => {
-  const r = lixeira.esvaziar(req.user);
+router.delete('/lixeira', exigir('arquivos.apagar'), rota(async (req, res) => {
+  const r = await lixeira.esvaziar(req.user);
   req.atividade('arquivos', `esvaziou a lixeira (${r.apagados} itens${r.falhas ? `, ${r.falhas} em uso ficaram` : ''})`);
   res.json(r);
 }));

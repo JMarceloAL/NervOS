@@ -59,6 +59,6 @@ router.post('/tarefas/:id/executar', rota(async (req, res) => {
 }));
 
 // ---- registro de atividades ----
-router.get('/atividades', exigir('atividades.ver'), (req, res) => res.json(atividades.consultar(req.query)));
+router.get('/atividades', exigir('atividades.ver'), (req, res) => res.json(atividades.consultar(req.query, { ocultarTerminal: !req.user.permissoes.has('sistema.terminal') })));
 
 module.exports = router;

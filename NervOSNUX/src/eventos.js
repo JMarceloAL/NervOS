@@ -16,7 +16,12 @@ const abrir = (req, res, conferir) => {
   const fechar = [];
   const canal = {
     user: req.user, token: req.user.token, conferir, painel: false, fechado: false,
-    enviar: (tipo, dados) => { if (!canal.fechado) res.write(`event: ${tipo}\ndata: ${JSON.stringify(dados ?? null)}\n\n`); },
+    enviar: (tipo, dados) => {
+      if (canal.fechado) return;
+      // navegador sem dar conta (conexao lenta, aba congelada): fecha em vez de acumular na memoria; o EventSource reconecta
+      if (res.writableLength > 4 * 1024 * 1024) return canal.fechar();
+      res.write(`event: ${tipo}\ndata: ${JSON.stringify(dados ?? null)}\n\n`);
+    },
     aoFechar: fn => fechar.push(fn),
     fechar: () => {
       if (canal.fechado) return;

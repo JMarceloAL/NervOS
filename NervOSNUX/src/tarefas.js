@@ -138,29 +138,41 @@ const registrarResultado = (id, ok, msg) => store.atualizar(l => { const t = l.f
 
 // relogio: a cada 15 s confere se alguma tarefa vence neste minuto (cada uma roda uma vez por horario)
 const rodadas = new Set();   // "id|2026-10-06 05:00"
+const chaveMinuto = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm(d)}`;
 const tique = () => {
-  const agora = new Date(), minuto = hhmm(agora), chaveDia = `${agora.getFullYear()}-${pad(agora.getMonth() + 1)}-${pad(agora.getDate())} ${minuto}`;
+  const agora = new Date(), minuto = hhmm(agora), chaveDia = chaveMinuto(agora);
+  for (const k of rodadas) if (!k.endsWith('|' + chaveDia)) rodadas.delete(k);   // so as deste minuto importam
   for (const t of ler()) {
     if (!t.ativa || t.hora !== minuto || !t.dias.includes(agora.getDay())) continue;
     const chave = `${t.id}|${chaveDia}`;
-    if (rodadas.has(chave)) continue;
+    // "ultima" neste minuto: ja rodou, mesmo que num NervOS anterior (ex.: a tarefa que reinicia o NervOS
+    // rodaria de novo no processo novo, que abre ainda dentro do mesmo minuto)
+    if (rodadas.has(chave) || (t.ultima && t.ultima.em && chaveMinuto(new Date(t.ultima.em)) === chaveDia)) continue;
     rodadas.add(chave);
     executar(t).catch(() => { });
   }
-  if (rodadas.size > 500) rodadas.clear();
 };
 const iniciarRelogio = () => setInterval(tique, 15000).unref();
 
 // ---- cadastro ----
+// o rodizio apaga as copias antigas pelo prefixo: duas tarefas com o mesmo prefixo na mesma pasta apagariam as
+// copias uma da outra (ex.: "Backup diário" e "Backup diario"). A segunda ganha "-2", "-3"...
+const mesmaPasta = (a, b) => path.relative(path.resolve(a), path.resolve(b)) === '';
+const prefixoLivre = (l, t) => {
+  if (!t.backup) return;
+  const base = t.backup.prefixo.slice(0, 36);
+  const usado = p => l.some(o => o.id !== t.id && o.backup && o.backup.prefixo === p && mesmaPasta(o.backup.destino, t.backup.destino));
+  for (let n = 2; usado(t.backup.prefixo); n++) t.backup.prefixo = `${base}-${n}`;
+};
 const listar = () => ler().map(t => ({ ...t, descricao: descrever(t), proxima: proxima(t), rodando: emExecucao.has(t.id) }));
 const criar = (body, user) => {
   const t = { id: crypto.randomBytes(5).toString('hex'), ...validar(body, user), criadaPor: user.usuario, criadaEm: new Date().toISOString(), ultima: null };
-  store.atualizar(l => { l.push(t); });
+  store.atualizar(l => { prefixoLivre(l, t); l.push(t); });
   return t;
 };
 const editar = (id, body, user) => {
   const dados = validar(body, user);
-  return store.atualizar(l => { const t = l.find(x => x.id === id); if (!t) throw erro(404, 'Tarefa não encontrada'); return Object.assign(t, dados); });
+  return store.atualizar(l => { const t = l.find(x => x.id === id); if (!t) throw erro(404, 'Tarefa não encontrada'); Object.assign(t, dados); prefixoLivre(l, t); return t; });
 };
 const remover = id => store.atualizar(l => { const i = l.findIndex(x => x.id === id); if (i < 0) throw erro(404, 'Tarefa não encontrada'); return l.splice(i, 1)[0]; });
 // app desinstalado: tarefas que controlam ou fazem backup dos containers/volumes dele so dariam erro

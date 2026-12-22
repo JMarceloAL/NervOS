@@ -46,6 +46,7 @@ module.exports = {
   ARQ_LIXEIRA: path.join(RAIZ, 'lixeira.json'),
   ARQ_ATALHOS: path.join(RAIZ, 'atalhos.json'),
   ARQ_INSTALADOS: path.join(RAIZ, 'instalados.json'),   // memoria dos containers (src/memoria.js)
+  ARQ_ICONES: path.join(RAIZ, 'icones.json'),           // icones escolhidos para os apps (src/icones.js)
   DIR_CACHE: path.join(RAIZ, 'cache'),
   DIR_BIBLIOTECAS: path.join(RAIZ, 'bibliotecas'),
   SESSAO_HORAS: Number(process.env.SESSAO_HORAS) || 12

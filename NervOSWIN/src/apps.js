@@ -10,6 +10,7 @@ avisos.setMaxListeners(0);
 const runs = new Map();     // nome -> execucao atual
 const quedas = new Map();   // nome -> horarios das ultimas quedas (limita o reinicio automatico)
 const MAX_QUEDAS = 3, JANELA_QUEDAS = 5 * 60 * 1000, ESPERA_REINICIO = 5000;
+const MAX_LOG = 512 * 1024, MAX_PEDACOS = 2000;   // log guardado de cada app (o mais antigo sai)
 
 // encerra o processo e os filhos dele (no Windows, kill() so mata o processo principal)
 const matarArvore = proc => {
@@ -46,7 +47,17 @@ const iniciar = (nome, cfg, logsAnteriores) => {
   const runtime = resolveRuntime(pasta, arquivo, cfg.comando);
   const env = { ...process.env, PORT: String(porta || 3000), NODE_ENV: 'production' };
   const logs = logsAnteriores || [];
-  const add = t => { logs.push(t); if (logs.length > 500) logs.splice(0, logs.length - 500); avisos.emit('log', nome, t); };
+  let tamLog = logs.reduce((s, t) => s + t.length, 0);
+  const add = t => {
+    if (t.length > MAX_LOG) t = t.slice(-MAX_LOG);
+    logs.push(t); tamLog += t.length;
+    if (tamLog > MAX_LOG || logs.length > MAX_PEDACOS) {
+      let i = 0;
+      while (i < logs.length - 1 && (tamLog > MAX_LOG || logs.length - i > MAX_PEDACOS)) tamLog -= logs[i++].length;
+      logs.splice(0, i);
+    }
+    avisos.emit('log', nome, t);
+  };
   const run = { proc: { exitCode: null, signalCode: null, kill() { } }, cfg, logs, lastStart: Date.now() };
   runs.set(nome, run);
 
@@ -72,6 +83,7 @@ const iniciar = (nome, cfg, logsAnteriores) => {
       stdio: ['pipe', 'pipe', 'pipe']   // stdin aberto: alguns apps encerram se receberem EOF no console
     });
     run.proc = proc;
+    proc.stdout.setEncoding('utf8'); proc.stderr.setEncoding('utf8');   // um acento dividido entre dois pedacos nao vira lixo
     proc.stdout.on('data', d => add(d.toString()));
     proc.stderr.on('data', d => add(d.toString()));
     proc.stdin.on('error', () => { });   // app fechou o stdin: ignora em vez de derrubar o NervOS
@@ -86,6 +98,7 @@ const iniciar = (nome, cfg, logsAnteriores) => {
     add('[npm install] instalando dependencias...\n');
     const npm = spawn('npm install --omit=dev', { cwd: runtime.cwd, shell: true, windowsHide: true });
     run.proc = { pid: npm.pid, exitCode: null, signalCode: null, kill() { try { npm.kill(); } catch { } } };
+    npm.stdout.setEncoding('utf8'); npm.stderr.setEncoding('utf8');
     npm.stdout.on('data', d => add(d.toString()));
     npm.stderr.on('data', d => add(d.toString()));
     npm.on('error', e => { add(`\n[npm install falhou] ${e.message}\n`); run.proc = { exitCode: 1, signalCode: null, kill() { } }; });

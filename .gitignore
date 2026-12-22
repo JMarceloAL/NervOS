@@ -14,6 +14,7 @@ nervos.json
 lixeira.json
 atalhos.json
 instalados.json
+icones.json
 *.json.tmp
 *.json.bak*
 cache/

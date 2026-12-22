@@ -18,13 +18,29 @@ const ABAS = [
     { k: 'graficos', nome: 'Gráficos', perm: 'monitor.ver' },
     { k: 'tarefas', nome: 'Tarefas', perm: 'tarefas.gerenciar' },
     { k: 'atividades', nome: 'Atividades', perm: 'atividades.ver' },
-    { k: 'usuarios', nome: 'Usuários', perm: 'usuarios.gerenciar' }
+    { k: 'usuarios', nome: 'Usuários', perm: 'usuarios.gerenciar' },
+    { k: 'sistema', nome: 'Sistema', fim: true }   // fim: no menu, separada das outras (todos veem: tem a Minha conta)
 ];
 const gb = b => b == null ? '-' : (b / 1073741824).toFixed(1) + ' GB';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const q = s => JSON.stringify(s).replace(/"/g, '&quot;');   // valor seguro dentro de onclick="..."
+// valor seguro dentro de onclick="...": escapa tambem o & (um nome de arquivo com "&quot;" fecharia a string do JS)
+const q = s => esc(JSON.stringify(s));
 const pode = p => !!ME && ME.permissoes.includes(p);
 const podeAba = a => !a.perm || [].concat(a.perm).some(pode);   // perm pode ser uma lista (basta uma)
+
+// interface escolhida neste navegador: a classica (este painel) ou a nova (nova.html, em teste). Vale para o login
+// e para quem abre o endereco do NervOS ja logado; cada navegador lembra a sua escolha.
+const INTERFACES = { classica: '/painel', nova: '/nova.html' };
+// a Nerv (chave interna 'nova', arquivo nova.html) e a padrao: so abre a classica quem escolheu ela neste navegador
+const interfaceEscolhida = () => { try { return localStorage.interface === 'classica' ? 'classica' : 'nova'; } catch { return 'nova'; } };
+function trocarInterface(k) {
+    try { localStorage.interface = k; } catch { }
+    window.location.href = INTERFACES[k];
+}
+// a interface Nerv (nova.html) carrega este mesmo arquivo para as abas; estes avisos alimentam a moldura dela
+// (troca de aba, tempo real e conexao). Na classica ninguem escuta e nada muda.
+const INTERFACE_ATUAL = location.pathname.startsWith('/nova') ? 'nova' : 'classica';
+const avisarInterface = (nome, detalhe) => document.dispatchEvent(new CustomEvent('nervos:' + nome, { detail: detalhe }));
 
 const isLoginPage = !!document.getElementById('login');
 const isPainelPage = !!document.getElementById('app');
@@ -51,7 +67,7 @@ async function entrar() {
         const j = await r.json();
         if (!r.ok) throw new Error(j.erro);
         T = localStorage.t = j.token;
-        window.location.href = '/painel';
+        window.location.href = INTERFACES[interfaceEscolhida()];
     } catch (e) {
         const errEl = $('#lerr');
         if (errEl) errEl.textContent = e.message;
@@ -63,7 +79,7 @@ async function sair(avisarServidor = true) {
     if (avisarServidor && T) { try { await fetch('/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + T } }); } catch { } }
     localStorage.removeItem('t');
     T = '';
-    window.location.href = '/login.html';
+    window.location.href = INTERFACE_ATUAL === 'nova' ? INTERFACES.nova : '/login.html';   // a Nerv tem o proprio login
 }
 
 async function iniciar() {
@@ -109,13 +125,19 @@ let EVENTOS = null, EVENTOS_OK = false, AO_VIVO_TIMER = null;
 function conectarEventos() {
     if (!window.EventSource || EVENTOS) return;
     const es = EVENTOS = new EventSource('/api/eventos?token=' + encodeURIComponent(T));
-    es.addEventListener('pronto', () => { EVENTOS_OK = true; });
+    es.addEventListener('pronto', () => { EVENTOS_OK = true; avisarInterface('conexao', { ok: true }); });
     es.onerror = () => {
         EVENTOS_OK = false;
+        avisarInterface('conexao', { ok: false });
         if (es.readyState === 2) { EVENTOS = null; setTimeout(conectarEventos, 15000); }   // fechou de vez (ex.: reinicio): tenta de novo
     };
-    es.addEventListener('stats', e => { if (aba === 'inicio' && $('#ini-status')) desenharStatus(JSON.parse(e.data)); });
+    es.addEventListener('stats', e => {
+        const s = JSON.parse(e.data);
+        avisarInterface('sse', { tipo: 'stats', dados: s });
+        if (aba === 'inicio' && $('#ini-status')) desenharStatus(s);
+    });
     ['containers', 'projetos'].forEach(t => es.addEventListener(t, () => {
+        avisarInterface('sse', { tipo: t });
         if (!['inicio', 'apps', 'projetos', 'atalhos'].includes(aba)) return;
         clearTimeout(AO_VIVO_TIMER);
         AO_VIVO_TIMER = setTimeout(() => { if (!renderizando && !document.querySelector('.modal-bg')) render(); }, 300);
@@ -128,8 +150,8 @@ function montarNav() {
     const u = $('#usuario-atual');
     if (u) u.innerHTML = `<b>${esc(ME.usuario)}</b><span>${esc(ME.perfil ? ME.perfil.nome : 'sem perfil')}</span>`;
     // Sistema aparece para todos: quem nao administra ve so "Minha conta" (trocar a propria senha)
-    navEl.innerHTML = ABAS.filter(podeAba).map(a => `<button data-k=${a.k} onclick="ir('${a.k}')">${a.nome}</button>`).join('')
-        + '<button class="nav-sep" onclick="modalSistema()">Sistema</button><button onclick="sair()">Sair</button>';
+    navEl.innerHTML = ABAS.filter(podeAba).map(a => `<button data-k=${a.k}${a.fim ? ' class="nav-sep"' : ''} onclick="ir('${a.k}')">${a.nome}</button>`).join('')
+        + '<button onclick="sair()">Sair</button>';
     if (TERMS.raiz) termDesenharAbas();   // mantem o contador de terminais abertos
 }
 
@@ -158,48 +180,70 @@ function ir(k) {
     clearInterval(timer);
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
     const t = $('#aba-atual'), a = ABAS.find(x => x.k === k); if (t) t.textContent = a ? a.nome : '';
-    const m = $('#m'); if (m) { m.classList.remove('ent'); void m.offsetWidth; m.classList.add('ent'); }   // revela o conteudo so ao trocar de aba
+    const m = $('#m'); if (m) { m.classList.remove('ent'); void m.offsetWidth; m.classList.add('ent'); m.scrollTop = 0; }   // revela o conteudo so ao trocar de aba (e volta ao topo: so o conteudo rola)
     render();
     // com o tempo real ligado, so redesenha a cada 30 s (o texto "Up 5 minutes" muda sozinho); sem ele, a cada 4 s
     if (['inicio', 'apps', 'atalhos'].includes(k)) timer = setInterval(() => {
         if (EVENTOS_OK && Date.now() - ULTIMO_RENDER < (k === 'atalhos' ? 15000 : 30000)) return;
         if (!renderizando && !document.querySelector('.modal-bg')) render();
     }, 4000);
+    avisarInterface('aba', { k, nome: a ? a.nome : '' });
 }
 
 // botoes "Abrir" de um container: usa a porta web marcada no catalogo (ex.: 8443:https) ou as primeiras portas TCP
-const botoesWeb = c => {
-    const lista = c.web
-        ? c.web.split(',').map(x => { const [p, e] = x.split(':'); return { p, esq: e || 'http' }; })
-        : c.portas.slice(0, 4).map(p => ({ p, esq: [443, 8443, 9443].includes(Number(p)) ? 'https' : 'http' }));
-    return lista.map(({ p, esq }) => `<a class="btn p" href="${esq}://${location.hostname}:${encodeURIComponent(p)}" target="_blank" rel="noopener">Abrir :${esc(p)}</a>`).join('');
-};
+// paginas web do container: as do rotulo painel.web (porta:esquema) ou as portas publicadas
+const esqPadrao = p => [443, 8443, 9443].includes(Number(p)) ? 'https' : 'http';
+const linksWeb = c => c.web
+    ? c.web.split(',').map(x => { const [p, e] = x.split(':'); return { p, esq: e === 'https' ? 'https' : 'http' }; })
+    : c.portas.slice(0, 4).map(p => ({ p, esq: esqPadrao(p) }));
+const urlWeb = ({ p, esq }) => `${esq}://${location.hostname}:${encodeURIComponent(p)}`;
 
 const bar = (p) => `<div class=bar><i style="width:${Math.min(100, p || 0)}%"></i></div>`;
 const pill = on => `<span class="status-pill ${on ? '' : 'offline'}">${on ? 'online' : 'offline'}</span>`;
 
-// botoes de um app local (projeto), conforme as permissoes
-const botoesProjeto = p => {
-    const on = p.status === 'running';
-    return (pode('projetos.controlar') ? (on
-        ? `<button class="btn" onclick="acaoProjeto(${q(p.nome)},'restart')">Reiniciar</button><button class="btn" onclick="acaoProjeto(${q(p.nome)},'stop')">Parar</button>`
-        : `<button class="btn p" onclick="acaoProjeto(${q(p.nome)},'start')">Iniciar</button>`) : '')
-        + `<button class="btn" onclick="logsProjeto(${q(p.nome)})">Logs</button>`
-        + (pode('projetos.gerenciar') ? `<button class="btn" onclick="editarProjeto(${q(p.nome)})">Editar</button><button class="btn d" onclick="removerProjeto(${q(p.nome)})">Remover</button>` : '');
+// ---- icone do app: o escolhido na edicao ou o da Loja (o servidor decide); sem icone, um desenho padrao ----
+const ICONES_RUINS = new Set();   // links que nao abriram: nao tenta de novo a cada atualizacao da tela
+const srcIcone = u => u.startsWith('/api/') ? u + '?token=' + encodeURIComponent(T) : u;
+function iconeFalhou(img) {
+    ICONES_RUINS.add(img.dataset.u);
+    img.replaceWith(Object.assign(document.createElement('div'), { className: 'app-ic app-sem-logo', textContent: img.dataset.p }));
+}
+const iconeApp = (u, padrao = '📦') => u && !ICONES_RUINS.has(u)
+    ? `<img class="app-ic" src="${esc(srcIcone(u))}" data-u="${esc(u)}" data-p="${padrao}" alt="" referrerpolicy="no-referrer" onerror="iconeFalhou(this)">`
+    : `<div class="app-ic app-sem-logo">${padrao}</div>`;
+
+// ---- nome do app: o escolhido na edicao (so aparece na tela) ou o de verdade ----
+const tituloApp = x => x.titulo || x.nome;
+const rotuloApp = x => x.titulo ? `${x.titulo} (${x.nome})` : x.nome;   // confirmacoes: mostra os dois
+const h3App = x => `<h3 title="${esc(rotuloApp(x))}">${esc(tituloApp(x))}</h3>`;
+
+// ---- barra de memoria dos cards: % da memoria do servidor que o app usa agora ----
+// chaves: 'c:nome' (container) ou 'p:nome' (projeto), separadas por virgula (app do compose = soma dos containers)
+let CONSUMO = null;   // ultima medicao { total, c: { nome: MB }, p: { nome: MB } }
+let CONSUMO_EM = 0;
+const ABAS_CONSUMO = ['inicio', 'apps', 'projetos', 'atalhos'];
+const tamMB = mb => mb >= 1024 ? (mb / 1024).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' GB' : Math.round(mb) + ' MB';
+const conteudoMem = chaves => {
+    const v = CONSUMO ? chaves.split(',').map(k => (CONSUMO[k[0]] || {})[k.slice(2)]).filter(x => x != null) : [];
+    if (!v.length) return `<div class="mem-topo"><span>Memória</span><span>medindo…</span></div>${bar(0)}`;
+    const mb = v.reduce((s, x) => s + x, 0), p = mb / CONSUMO.total * 100;
+    return `<div class="mem-topo"><span>Memória</span><span>${tamMB(mb)} · <b>${p.toLocaleString('pt-BR', { maximumFractionDigits: p < 10 ? 1 : 0 })}%</b></span></div>${bar(p)}`;
 };
-// botoes de um container, conforme as permissoes (membro = container dentro do card de um app do compose)
-const botoesContainer = (c, completo, membro) => {
-    const on = c.estado === 'running';
-    return (pode('containers.controlar') ? (on
-        ? `<button class=btn onclick="acao('${c.id}','restart')">Reiniciar</button><button class=btn onclick="acao('${c.id}','stop')">Parar</button>${completo ? `<button class=btn onclick="acao('${c.id}','reset')">Reset</button>` : ''}`
-        : `<button class="btn p" onclick="acao('${c.id}','start')">Iniciar</button>`) : '')
-        + `<button class=btn onclick="logs('${c.id}')">Logs</button>`
-        + (on && pode('containers.terminal') ? `<button class=btn onclick="modalTerminal('${c.id}', ${q(c.nome)})" title="Rodar comandos dentro do container">Terminal</button>` : '')
-        + (pode('containers.editar') ? `<button class=btn onclick="editarContainer('${c.id}')" title="Portas, variáveis e pastas do container">Editar</button>` : '')
-        + (completo && c.atualizavel && pode('containers.atualizar') ? `<button class="btn ${c.atualizacao ? 'p' : ''}" onclick="confirmarAtualizacao('${c.id}', ${q(c.nome)})">Atualizar</button>` : '')
-        + (completo && pode('containers.remover') ? `<button class="btn d" onclick="removerContainer('${c.id}', ${q(c.nome)})">Remover</button>` : '')
-        + (completo && !membro && pode('containers.desinstalar') ? `<button class="btn d" onclick="desinstalarApp('${c.id}')" title="Apaga o container, a imagem, os volumes e as redes do app">Desinstalar</button>` : '');
+const barraMem = chaves => {
+    const ks = chaves.filter(k => pode(k[0] === 'c' ? 'containers.ver' : 'projetos.ver'));
+    return ks.length ? `<div class="mem" data-mem="${esc(ks.join(','))}" title="Memória que este app usa agora, em % da memória do servidor">${conteudoMem(ks.join(','))}</div>` : '';
 };
+// muda so as barras que estao na tela (sem redesenhar os cards)
+async function atualizarMem() {
+    if (document.hidden || !ABAS_CONSUMO.includes(aba) || !document.querySelector('.mem') || Date.now() - CONSUMO_EM < 9000) return;
+    CONSUMO_EM = Date.now();
+    try { CONSUMO = await api('/api/consumo'); } catch { return; }
+    document.querySelectorAll('.mem').forEach(el => { el.innerHTML = conteudoMem(el.dataset.mem); });
+    if (aba === 'apps') resumoCont();
+    if (aba === 'projetos') resumoProj();
+}
+if (isPainelPage) setInterval(() => { if (ME) atualizarMem(); }, 2000);
+
 
 // ---- listas de apps com filtro (Inicio, Projetos e Containers) ----
 // O filtro fica fora da area atualizada a cada 4 s, entao o campo nao perde o foco nem o texto.
@@ -228,26 +272,6 @@ async function comCarregando(chave, acao, fn) {
     await render();
 }
 
-const cardProjeto = p => `
-    <div class="card app-mini${classeCard('p:' + p.nome)}">
-        <div class="topo"><h3 title="${esc(p.nome)}">${esc(p.nome)}</h3>${pill(p.status === 'running')}</div>
-        <div class="mu linha1" title="${esc(p.pasta || '')}">${esc(p.pasta || 'Sem pasta')} · porta ${esc(p.porta || '-')}</div>
-        <div class="acoes">
-            ${p.porta ? `<a class="btn p" href="http://${location.hostname}:${encodeURIComponent(p.porta)}" target="_blank" rel="noopener">Abrir</a>` : ''}
-            ${p.tipo === 'docker' ? '<span class=mu>Gerencie na aba Containers</span>' : botoesProjeto(p)}
-        </div>
-        ${camadaCarregando('p:' + p.nome)}
-    </div>`;
-const cardContainer = (c, completo, membro) => `
-    <div class="card app-mini${classeCard('c:' + c.id)}">
-        <div class="topo"><h3 title="${esc(c.nome)}">${esc(c.nome)}</h3>${pill(c.estado === 'running')}</div>
-        <div class="mu linha1" title="${esc(c.imagem)}">${esc(c.imagem)}</div>
-        <div class="mu linha1">${esc(c.status || c.estado || '')}</div>
-        ${c.atualizacao ? '<span class="selo-atualizacao" title="Existe uma versão mais nova desta imagem">⬆ atualização disponível</span>' : ''}
-        <div class="acoes">${c.estado === 'running' ? botoesWeb(c) : ''}${botoesContainer(c, completo, membro)}</div>
-        ${camadaCarregando('c:' + c.id)}
-    </div>`;
-
 // ---- apps de docker-compose (ex.: jitsi-web-1, jitsi-jvb-1...): um card so, com abinha para ver cada container ----
 const EXPANDIDOS = new Set();   // nomes dos grupos abertos (a lista se redesenha a cada 4 s)
 const agruparContainers = l => {
@@ -259,7 +283,7 @@ const agruparContainers = l => {
         if (!g || g.length < 2) return [c];
         if (vistos.has(c.grupo)) return [];
         vistos.add(c.grupo);
-        return [{ nome: c.grupo, membros: g, rodando: g.filter(m => m.estado === 'running').length }];
+        return [{ nome: c.grupo, titulo: c.tituloGrupo, membros: g, rodando: g.filter(m => m.estado === 'running').length }];
     });
 };
 const acharGrupo = nome => ['dk', 'cont'].map(k => (DADOS[k] || []).find(x => x.membros && x.nome === nome)).find(Boolean);
@@ -277,45 +301,275 @@ function acaoGrupo(nome, a) {
         if (falhas.length) throw new Error(falhas.join('\n'));
     });
 }
-const cardGrupo = (g, completo) => {
-    const n = g.membros.length, aberto = EXPANDIDOS.has(g.nome), nm = q(g.nome);
-    const estado = g.rodando === n ? pill(true) : !g.rodando ? pill(false) : `<span class="status-pill parcial">${g.rodando}/${n} online</span>`;
-    const servicos = g.membros.map(m => m.servico || m.nome).join(', ');
-    const controles = pode('containers.controlar') ? (g.rodando
-        ? `${g.rodando < n ? `<button class="btn p" onclick="acaoGrupo(${nm},'start')">Iniciar todos</button>` : ''}<button class=btn onclick="acaoGrupo(${nm},'restart')">Reiniciar</button><button class=btn onclick="acaoGrupo(${nm},'stop')">Parar</button>`
-        : `<button class="btn p" onclick="acaoGrupo(${nm},'start')">Iniciar</button>`) : '';
-    const desinstalar = completo && pode('containers.desinstalar') ? `<button class="btn d" onclick="desinstalarApp('${g.membros[0].id}')" title="Apaga todos os containers, imagens, volumes e redes do app">Desinstalar</button>` : '';
+// icone do grupo: o escolhido em algum container; senao o do container com pagina web (e nao, por ex., o do banco de dados)
+const iconeGrupo = g => (g.membros.find(m => m.iconeProprio) || g.membros.find(m => m.icone && (m.web || m.portas.length)) || g.membros.find(m => m.icone) || {}).icone;
+// ---- cards dos containers (aba Containers e Inicio): imagem, tempo ligado, portas e menu ⋯ ----
+const UNIDADES_PT = { second: ['segundo', 'segundos'], minute: ['minuto', 'minutos'], hour: ['hora', 'horas'], day: ['dia', 'dias'], week: ['semana', 'semanas'], month: ['mês', 'meses'], year: ['ano', 'anos'] };
+const tempoPt = t => t.replace(/^Less than a second$/i, '1 second').replace(/^About an? (\w+)$/i, '1 $1')
+    .replace(/^(\d+) (second|minute|hour|day|week|month|year)s?$/i, (_, n, u) => `${n} ${UNIDADES_PT[u.toLowerCase()][n === '1' ? 0 : 1]}`);
+const SAUDE_PT = { healthy: 'saudável', unhealthy: 'com problema', 'health: starting': 'iniciando', paused: 'pausado' };
+const SAIDA_NORMAL = [0, 130, 137, 143];   // parado pelo docker stop (SIGTERM/SIGKILL) ou Ctrl+C: nao e erro
+const codigoSaida = c => { const m = /^Exited \((-?\d+)\)/i.exec(c.status || ''); return m ? Number(m[1]) : null; };
+// "Up 3 hours (healthy)", "Exited (1) 2 days ago"... do Docker, em portugues
+function statusPt(s) {
+    s = String(s || '');
+    let m = s.match(/^Up (.+?)(?: \(([^)]+)\))?$/i);
+    if (m) return `ligado há ${tempoPt(m[1])}${m[2] ? ' · ' + (SAUDE_PT[m[2].toLowerCase()] || m[2]) : ''}`;
+    if ((m = s.match(/^Exited \((-?\d+)\) (.+) ago$/i))) return SAIDA_NORMAL.includes(Number(m[1])) ? `parado há ${tempoPt(m[2])}` : `parou com erro (código ${m[1]}) há ${tempoPt(m[2])}`;
+    if ((m = s.match(/^Restarting \((-?\d+)\) (.+) ago$/i))) return `reiniciando sem parar (código ${m[1]})`;
+    if (/^Created$/i.test(s)) return 'criado, nunca foi ligado';
+    if (/^Dead$/i.test(s)) return 'travado no Docker (dead)';
+    if (/^Removal/i.test(s)) return 'sendo removido';
+    return s;
+}
+const alertaCont = c => ['restarting', 'dead'].includes(c.estado) || /unhealthy/i.test(c.status || '') || (codigoSaida(c) !== null && !SAIDA_NORMAL.includes(codigoSaida(c)));
+const classeEst = c => alertaCont(c) || c.estado === 'paused' ? 'est-alerta' : c.estado === 'running' ? 'est-on' : 'est-off';
+const pillCont = c => c.estado === 'restarting' ? '<span class="status-pill parcial">reiniciando</span>'
+    : c.estado === 'paused' ? '<span class="status-pill neutro">pausado</span>' : pill(c.estado === 'running');
+// "jellyfin/jellyfin:latest" -> ['jellyfin/jellyfin', 'latest']
+const partesImagem = img => {
+    img = String(img || '');
+    const a = img.indexOf('@');
+    if (a > 0) return [img.slice(0, a), img.slice(a + 1, a + 20)];
+    if (/^sha256:/.test(img)) return [img.slice(7, 19), ''];
+    const i = img.lastIndexOf(':');
+    return i > img.lastIndexOf('/') ? [img.slice(0, i), img.slice(i + 1)] : [img, ''];
+};
+const ICONES_CNT = {
+    abrir: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
+    iniciar: '<path d="M7.5 5v14l11-7z"/>',
+    parar: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>',
+    reiniciar: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>',
+    logs: '<path d="M5 6h14M5 10h14M5 14h9M5 18h6"/>',
+    terminal: '<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17"/>',
+    mais: '<circle cx="5.5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor"/>',
+    imagem: '<path d="M12 3 3 7.5 12 12l9-4.5z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/>',
+    relogio: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    novo: '<path d="M12 19V5M6 11l6-6 6 6"/>'
+};
+const icoCnt = k => svgTar(ICONES_CNT[k]);
+const botaoIco = (k, titulo, acao) => `<button class="btn cnt-ib" onclick="${acao}" title="${titulo}" aria-label="${titulo}">${icoCnt(k)}</button>`;
+const botaoMais = chave => `<button class="btn cnt-ib cnt-mais-btn" onclick="menuCont(event, ${q(chave)})" title="Mais opções" aria-label="Mais opções" aria-haspopup="menu">${icoCnt('mais')}</button>`;
+
+// portas publicadas: com o container ligado, cada uma abre a pagina dela
+const chipsPortas = cs => {
+    const l = cs.flatMap(c => {
+        const web = linksWeb(c), on = c.estado === 'running';
+        return [...new Set([...web.map(w => String(w.p)), ...c.portas.map(String)])]
+            .map(p => ({ p, esq: (web.find(w => String(w.p) === p) || { esq: esqPadrao(p) }).esq, on }));
+    });
+    if (!l.length) return '<div class="cnt-portas"><span class="cnt-sem-porta">sem portas publicadas</span></div>';
+    return `<div class="cnt-portas">${l.slice(0, 6).map(x => x.on
+        ? `<a class="cnt-porta" href="${urlWeb(x)}" target="_blank" rel="noopener" title="Abrir ${esc(urlWeb(x))}">:${esc(x.p)}<span aria-hidden="true">↗</span></a>`
+        : `<span class="cnt-porta off" title="Ligue o container para abrir">:${esc(x.p)}</span>`).join('')}${l.length > 6 ? `<span class="cnt-sem-porta">+${l.length - 6}</span>` : ''}</div>`;
+};
+
+// opcoes do menu ⋯ ([rotulo, acao, classe] ou '-')
+const opcoesMenuCont = (c, membro) => {
+    const op = [], id = c.id, r = q(rotuloApp(c));
+    if (pode('containers.editar')) op.push(['Editar portas, variáveis e pastas', `editarContainer('${id}')`]);
+    if (c.atualizavel && pode('containers.atualizar')) op.push([c.atualizacao ? 'Atualizar para a versão nova' : 'Atualizar a imagem', `confirmarAtualizacao('${id}', ${r})`]);
+    op.push('-');
+    if (pode('containers.remover')) op.push(['Remover container', `removerContainer('${id}', ${r})`, 'd']);
+    if (!membro && pode('containers.desinstalar')) op.push(['Desinstalar app…', `desinstalarApp('${id}')`, 'd']);
+    return op;
+};
+const opcoesMenuGrupo = g => [
+    ...(pode('containers.editar') ? [['Renomear', `renomearGrupo(${q(g.nome)})`]] : []), '-',
+    ...(pode('containers.desinstalar') ? [['Desinstalar app (todos os containers)…', `desinstalarApp('${g.membros[0].id}')`, 'd']] : [])
+];
+const temMenu = op => op.some(o => o !== '-');
+
+const botoesCont = (c, membro) => {
+    const on = c.estado === 'running', ativo = on || ['restarting', 'paused'].includes(c.estado), ctl = pode('containers.controlar'), id = c.id;
+    const web = on && linksWeb(c)[0];
+    const principal = web ? `<a class="btn p cnt-abrir" href="${urlWeb(web)}" target="_blank" rel="noopener" title="Abrir ${esc(urlWeb(web))}">${icoCnt('abrir')}Abrir</a>`
+        : !ativo && ctl ? `<button class="btn p cnt-abrir" onclick="acao('${id}','start')">${icoCnt('iniciar')}Iniciar</button>` : '';
+    return `${principal}<span class="cnt-ibs">`
+        + (ativo && ctl ? botaoIco('parar', 'Parar', `acao('${id}','stop')`) : '')
+        + (on && ctl ? botaoIco('reiniciar', 'Reiniciar', `acao('${id}','restart')`) : '')
+        + botaoIco('logs', 'Logs', `logs('${id}')`)
+        + (on && pode('containers.terminal') ? botaoIco('terminal', 'Terminal', `modalTerminal('${id}', ${q(c.nome)})`) : '')
+        + (temMenu(opcoesMenuCont(c, membro)) ? botaoMais('c:' + id) : '')
+        + '</span>';
+};
+
+const cardCont = (c, membro) => {
+    const on = c.estado === 'running', [repo, tag] = partesImagem(c.imagem);
+    const sub = [c.titulo && c.nome, membro && c.servico && 'serviço ' + c.servico].filter(Boolean).join(' · ');
+    const atualizar = c.atualizavel && pode('containers.atualizar') ? `<button class="btn" onclick="confirmarAtualizacao('${c.id}', ${q(rotuloApp(c))})">Atualizar</button>` : '';
     return `
-    <div class="card app-mini grupo${aberto ? ' aberto' : ''}${classeCard('g:' + g.nome)}">
-        <div class="topo"><h3 title="${esc(g.nome)}">${esc(g.nome)}</h3>${estado}</div>
-        <div class="mu linha1" title="${esc(servicos)}">${n} containers · ${esc(servicos)}</div>
-        <div class="mu linha1">${g.rodando === n ? 'Todos rodando' : g.rodando ? `${g.rodando} de ${n} rodando` : 'Todos parados'}</div>
-        ${g.membros.some(m => m.atualizacao) ? '<span class="selo-atualizacao" title="Algum container deste app tem versão mais nova">⬆ atualização disponível</span>' : ''}
-        <div class="acoes">${g.membros.filter(m => m.estado === 'running').map(botoesWeb).join('')}${controles}${desinstalar}</div>
-        ${aberto ? `<div class="grid apps-grid grupo-membros">${g.membros.map(m => cardContainer(m, completo, true)).join('')}</div>` : ''}
+    <div class="card app-mini cnt-card ${classeEst(c)}${classeCard('c:' + c.id)}">
+        <div class="topo">${iconeApp(c.icone)}<div class="cnt-nome">${h3App(c)}${sub ? `<span class="mu linha1">${esc(sub)}</span>` : ''}</div>${pillCont(c)}</div>
+        <div class="cnt-meta">
+            <span class="cnt-linha" title="Imagem: ${esc(c.imagem)}">${icoCnt('imagem')}<span class="linha1">${esc(repo)}</span>${tag ? `<b class="cnt-tag">${esc(tag)}</b>` : ''}</span>
+            <span class="cnt-linha cnt-tempo" title="${esc(c.status || '')}">${icoCnt('relogio')}<span class="linha1">${esc(statusPt(c.status) || c.estado)}</span></span>
+        </div>
+        ${chipsPortas([c])}
+        ${on ? barraMem(['c:' + c.nome]) : ''}
+        ${c.atualizacao ? `<div class="cnt-novo" title="Existe uma versão mais nova desta imagem">${icoCnt('novo')}<span>Versão nova disponível</span>${atualizar}</div>` : ''}
+        <div class="cnt-acoes">${botoesCont(c, membro)}</div>
+        ${camadaCarregando('c:' + c.id)}
+    </div>`;
+};
+
+const cardGrupoCont = g => {
+    const n = g.membros.length, aberto = EXPANDIDOS.has(g.nome), nm = q(g.nome), ctl = pode('containers.controlar');
+    const ligados = g.membros.filter(m => m.estado === 'running'), upd = g.membros.filter(m => m.atualizacao).length;
+    const estado = g.rodando === n ? pill(true) : !g.rodando ? pill(false) : `<span class="status-pill parcial">${g.rodando}/${n} online</span>`;
+    const cls = g.membros.some(alertaCont) || (g.rodando && g.rodando < n) ? 'est-alerta' : g.rodando ? 'est-on' : 'est-off';
+    const web = ligados.map(m => linksWeb(m)[0]).find(Boolean);
+    const principal = web ? `<a class="btn p cnt-abrir" href="${urlWeb(web)}" target="_blank" rel="noopener" title="Abrir ${esc(urlWeb(web))}">${icoCnt('abrir')}Abrir</a>`
+        : ctl && g.rodando < n ? `<button class="btn p cnt-abrir" onclick="acaoGrupo(${nm},'start')">${icoCnt('iniciar')}${g.rodando ? 'Iniciar todos' : 'Iniciar'}</button>` : '';
+    const icones = (web && ctl && g.rodando < n ? botaoIco('iniciar', 'Iniciar os que estão parados', `acaoGrupo(${nm},'start')`) : '')
+        + (g.rodando && ctl ? botaoIco('parar', 'Parar todos', `acaoGrupo(${nm},'stop')`) + botaoIco('reiniciar', 'Reiniciar todos', `acaoGrupo(${nm},'restart')`) : '')
+        + (temMenu(opcoesMenuGrupo(g)) ? botaoMais('g:' + g.nome) : '');
+    return `
+    <div class="card app-mini grupo cnt-card cnt-grupo ${cls}${aberto ? ' aberto' : ''}${classeCard('g:' + g.nome)}">
+        <div class="topo">${iconeApp(iconeGrupo(g))}<div class="cnt-nome">${h3App(g)}<span class="mu linha1">${n} containers · docker-compose</span></div>${estado}</div>
+        <div class="cnt-svcs">${g.membros.map(m => `<span class="cnt-svc ${classeEst(m)}" title="${esc(m.nome)} · ${esc(statusPt(m.status))}"><i></i>${esc(m.servico || m.nome)}</span>`).join('')}</div>
+        ${chipsPortas(g.membros)}
+        ${g.rodando ? barraMem(ligados.map(m => 'c:' + m.nome)) : ''}
+        ${upd ? `<div class="cnt-novo">${icoCnt('novo')}<span>Versão nova em ${upd} container${upd > 1 ? 's' : ''}</span>${aberto ? '' : `<button class="btn" onclick="alternarGrupo(${nm})">Ver</button>`}</div>` : ''}
+        <div class="cnt-acoes">${principal}<span class="cnt-ibs">${icones}</span></div>
+        ${aberto ? `<div class="grid apps-grid grupo-membros">${g.membros.map(m => cardCont(m, true)).join('')}</div>` : ''}
         <button class="aba-grupo" onclick="alternarGrupo(${nm})" aria-expanded="${aberto}">${aberto ? '▴ recolher' : `▾ ver os ${n} containers`}</button>
         ${camadaCarregando('g:' + g.nome)}
     </div>`;
 };
 
-const textoContainer = c => [c.nome, c.imagem, c.status, c.grupo, ...(c.portas || [])].join(' ');
+// menu ⋯: fica no body (o card nao corta e a lista pode se redesenhar com ele aberto)
+function fecharMenuCont() { const m = document.getElementById('cnt-menu'); if (m) m.remove(); }
+function menuCont(e, chave) {
+    e.stopPropagation();
+    const velho = document.getElementById('cnt-menu');
+    fecharMenuCont();
+    if (velho && velho.dataset.dono === chave) return;   // segundo clique no mesmo ⋯ fecha
+    const id = chave.slice(2), l = (aba === 'inicio' ? DADOS.dk : DADOS.cont) || [];
+    let op = [];
+    if (chave[0] === 'g') { const g = acharGrupo(id); if (g) op = opcoesMenuGrupo(g); }
+    else if (chave[0] === 'p') { const p = ((aba === 'inicio' ? DADOS.sis : DADOS.proj) || []).find(x => x.nome === id); if (p) op = opcoesMenuProj(p); }
+    else {
+        const solto = l.find(x => !x.membros && x.id === id), membro = !solto && l.flatMap(x => x.membros || []).find(m => m.id === id);
+        if (solto || membro) op = opcoesMenuCont(solto || membro, !solto);
+    }
+    op = op.filter((o, i) => o !== '-' || (i > 0 && op[i - 1] !== '-'));
+    while (op[0] === '-') op.shift();
+    while (op[op.length - 1] === '-') op.pop();
+    if (!op.length) return;
+    const m = document.createElement('div');
+    m.id = 'cnt-menu'; m.className = 'menu-ctx'; m.dataset.dono = chave; m.setAttribute('role', 'menu');
+    m.innerHTML = op.map(o => o === '-' ? '<hr>' : `<button role="menuitem" class="${o[2] || ''}" onclick="fecharMenuCont();${o[1]}">${esc(o[0])}</button>`).join('');
+    document.body.appendChild(m);
+    const r = e.currentTarget.getBoundingClientRect();
+    m.style.left = Math.max(4, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 4)) + 'px';
+    m.style.top = Math.max(4, r.bottom + 4 + m.offsetHeight > innerHeight ? r.top - m.offsetHeight - 4 : r.bottom + 4) + 'px';
+    m.querySelector('button').focus({ preventScroll: true });
+}
+document.addEventListener('mousedown', e => { if (!e.target.closest('#cnt-menu, .cnt-mais-btn')) fecharMenuCont(); });
+window.addEventListener('scroll', fecharMenuCont, true);
+window.addEventListener('blur', fecharMenuCont);
+document.addEventListener('keydown', e => {
+    const menu = document.getElementById('cnt-menu'); if (!menu) return;
+    const bs = [...menu.querySelectorAll('button')], i = bs.indexOf(document.activeElement);
+    if (e.key === 'Escape') fecharMenuCont();
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); bs[(i + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length].focus(); }
+});
+
+// ---- cards dos projetos (aba Projetos e Inicio): pasta, arquivo, porta e menu ⋯ ----
+const ICONES_PRJ = {
+    pasta: '<path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2.5h8A1.5 1.5 0 0 1 20.5 9.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
+    arquivo: '<path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5z"/><path d="M14 3.5V8h4"/>',
+    docker: '<path d="M12 2.5 3.5 7v10l8.5 4.5 8.5-4.5V7z"/><path d="M12 12 3.5 7M12 12l8.5-5M12 12v9.5"/>'
+};
+const nomeArquivo = c => String(c || '').split(/[\\/]/).pop();
+// projeto em Docker: como antes, se gerencia na aba Containers (sem menu aqui)
+const opcoesMenuProj = p => pode('projetos.gerenciar') && p.tipo !== 'docker'
+    ? [['Editar arquivo e porta', `editarProjeto(${q(p.nome)})`], '-', ['Remover do NervOS', `removerProjeto(${q(p.nome)})`, 'd']] : [];
+// projeto em Docker: abre a aba Containers ja filtrada nele
+function verNoContainers(nome) { FILTROS.cont = { q: nome, st: '' }; ir('apps'); }
+
+const cardProj = p => {
+    const on = p.status === 'running', docker = p.tipo === 'docker', ctl = pode('projetos.controlar'), nm = q(p.nome);
+    const web = p.porta ? { p: p.porta, esq: esqPadrao(p.porta) } : null, abre = on || docker;   // o estado do projeto em Docker fica na aba Containers
+    const sub = [p.titulo && p.nome, docker ? 'projeto em Docker' : 'app do sistema'].filter(Boolean).join(' · ');
+    const exec = docker ? `container Node.js · ${p.comando || 'node server.js'}` : p.arquivo ? nomeArquivo(p.arquivo) : (p.comando || 'node server.js');
+    const portas = web ? `<div class="cnt-portas">${abre ? `<a class="cnt-porta" href="${urlWeb(web)}" target="_blank" rel="noopener" title="Abrir ${esc(urlWeb(web))}">:${esc(p.porta)}<span aria-hidden="true">↗</span></a>` : `<span class="cnt-porta off" title="Ligue o app para abrir">:${esc(p.porta)}</span>`}</div>`
+        : '<div class="cnt-portas"><span class="cnt-sem-porta">sem porta</span></div>';
+    const principal = abre && web ? `<a class="btn p cnt-abrir" href="${urlWeb(web)}" target="_blank" rel="noopener" title="Abrir ${esc(urlWeb(web))}">${icoCnt('abrir')}Abrir</a>`
+        : !on && ctl && !docker ? `<button class="btn p cnt-abrir" onclick="acaoProjeto(${nm},'start')">${icoCnt('iniciar')}Iniciar</button>` : '';
+    const icones = docker
+        ? `<button class="btn cnt-ib" onclick="verNoContainers(${nm})" title="Ligar, parar e ver os logs na aba Containers" aria-label="Ver na aba Containers">${svgTar(ICONES_PRJ.docker)}</button>`
+        : (on && ctl ? botaoIco('parar', 'Parar', `acaoProjeto(${nm},'stop')`) + botaoIco('reiniciar', 'Reiniciar', `acaoProjeto(${nm},'restart')`) : '')
+            + botaoIco('logs', 'Logs', `logsProjeto(${nm})`);
+    return `
+    <div class="card app-mini cnt-card prj-card ${on ? 'est-on' : 'est-off'}${docker ? ' prj-docker' : ''}${classeCard('p:' + p.nome)}">
+        <div class="topo">${iconeApp(p.icone, '⚙️')}<div class="cnt-nome">${h3App(p)}<span class="mu linha1">${esc(sub)}</span></div>${pill(on)}</div>
+        <div class="cnt-meta">
+            <span class="cnt-linha" title="${esc(p.pasta || '')}">${svgTar(ICONES_PRJ.pasta)}<span class="linha1">${esc(p.pasta || 'Sem pasta')}</span></span>
+            <span class="cnt-linha" title="${esc(docker ? '' : p.arquivo || p.comando || '')}">${svgTar(docker ? ICONES_PRJ.docker : ICONES_PRJ.arquivo)}<span class="linha1">${esc(exec)}</span></span>
+        </div>
+        ${portas}
+        ${on ? barraMem(['p:' + p.nome]) : ''}
+        <div class="cnt-acoes">${principal}<span class="cnt-ibs">${icones}${opcoesMenuProj(p).length ? botaoMais('p:' + p.nome) : ''}</span></div>
+        ${camadaCarregando('p:' + p.nome)}
+    </div>`;
+};
+
+// resumo do topo da aba Projetos
+function resumoProj() {
+    const el = $('#prj-resumo'); if (!el || !DADOS.proj) return;
+    const l = DADOS.proj, on = l.filter(p => p.status === 'running'), docker = l.filter(p => p.tipo === 'docker').length;
+    const mb = !on.length ? 0 : CONSUMO ? on.reduce((s, p) => s + ((CONSUMO.p || {})[p.nome] || 0), 0) : null;
+    const pct = mb && CONSUMO ? mb / CONSUMO.total * 100 : 0;
+    const cartao = (rot, val, sub, cls = '', st = null, dica = '') => `<div class="proc-stat tar-stat ${cls}"${st !== null ? ` onclick="filtrarLista('proj', null, '${st}')" title="${dica}"` : ''}><span class="proc-stat-rot">${rot}</span><b>${val}</b><small>${sub}</small></div>`;
+    const html = cartao('Rodando', `${on.length}<span class="mu"> / ${l.length}</span>`, `${l.length} projeto${l.length === 1 ? '' : 's'}`, on.length && on.length === l.length ? 'tar-stat-ok' : '', 'on', 'Mostrar só os ligados')
+        + cartao('Parados', l.length - on.length, l.length - on.length ? 'clique para ver' : 'todos ligados', '', 'off', 'Mostrar só os parados')
+        + cartao('Memória', mb == null ? '—' : tamMB(mb), mb == null ? 'medindo…' : `${pct.toLocaleString('pt-BR', { maximumFractionDigits: pct < 10 ? 1 : 0 })}% do servidor`)
+        + cartao('Tipos', `${l.length - docker}<span class="mu"> + ${docker}</span>`, 'do sistema + em Docker');
+    if (el.htmlAtual !== html) el.innerHTML = el.htmlAtual = html;
+}
+
+// resumo do topo: conta containers (um app do compose conta todos os dele)
+function resumoCont() {
+    const el = $('#cnt-resumo'); if (!el || !DADOS.cont) return;
+    const l = DADOS.cont.flatMap(x => x.membros || [x]), on = l.filter(c => c.estado === 'running');
+    const erro = l.filter(alertaCont).length, upd = l.filter(c => c.atualizacao).length, parados = l.length - on.length;
+    const mb = !on.length ? 0 : CONSUMO ? on.reduce((s, c) => s + ((CONSUMO.c || {})[c.nome] || 0), 0) : null;
+    const pct = mb && CONSUMO ? mb / CONSUMO.total * 100 : 0;
+    const cartao = (rot, val, sub, cls = '', st = null, dica = '') => `<div class="proc-stat tar-stat ${cls}"${st !== null ? ` onclick="filtrarLista('cont', null, '${st}')" title="${dica}"` : ''}><span class="proc-stat-rot">${rot}</span><b>${val}</b><small>${sub}</small></div>`;
+    const html = cartao('Rodando', `${on.length}<span class="mu"> / ${l.length}</span>`, `${DADOS.cont.length} app${DADOS.cont.length === 1 ? '' : 's'} · ${l.length} container${l.length === 1 ? '' : 's'}`, on.length && on.length === l.length ? 'tar-stat-ok' : '', 'on', 'Mostrar só os ligados')
+        + cartao('Parados', parados, erro ? `${erro} com erro` : parados ? 'nenhum com erro' : 'todos ligados', erro ? 'cheio' : '', 'off', 'Mostrar só os parados')
+        + cartao('Memória', mb == null ? '—' : tamMB(mb), mb == null ? 'medindo…' : `${pct.toLocaleString('pt-BR', { maximumFractionDigits: pct < 10 ? 1 : 0 })}% do servidor`)
+        + cartao('Atualizações', upd, upd ? `imagem${upd > 1 ? 's' : ''} com versão nova` : 'tudo em dia', upd ? 'tar-stat-rodando' : 'tar-stat-ok', upd ? 'upd' : null, 'Mostrar só os que têm atualização');
+    if (el.htmlAtual !== html) el.innerHTML = el.htmlAtual = html;
+}
+
+const textoContainer = c => [c.nome, c.titulo, c.tituloGrupo, c.imagem, c.status, c.grupo, ...(c.portas || [])].join(' ');
 const SECAO_CONTAINERS = completo => ({
     vazio: 'Nenhum container no Docker ainda. Instale apps pela Loja.',
     on: x => x.membros ? x.rodando > 0 : x.estado === 'running',
     texto: x => x.membros ? x.membros.map(textoContainer).join(' ') : textoContainer(x),
-    card: x => x.membros ? cardGrupo(x, completo) : cardContainer(x, completo)
+    card: x => x.membros ? cardGrupoCont(x) : cardCont(x)
 });
 
 const SECOES = {
-    sis: { vazio: 'Nenhum app do sistema cadastrado.', on: p => p.status === 'running', texto: p => [p.nome, p.pasta, p.porta].join(' '), card: cardProjeto, aba: 'projetos', limite: 12 },
+    sis: { vazio: 'Nenhum app do sistema cadastrado.', on: p => p.status === 'running', texto: p => [p.nome, p.titulo, p.pasta, p.porta, p.arquivo, p.comando].join(' '), card: cardProj, aba: 'projetos', limite: 12 },
     dk: { ...SECAO_CONTAINERS(false), aba: 'apps', limite: 12 },
-    proj: { vazio: 'Nenhum projeto adicionado ainda.', on: p => p.status === 'running', texto: p => [p.nome, p.pasta, p.porta].join(' '), card: cardProjeto },
-    cont: SECAO_CONTAINERS(true),
+    proj: {
+        vazio: 'Nenhum projeto adicionado ainda.', on: p => p.status === 'running', texto: p => [p.nome, p.titulo, p.pasta, p.porta, p.arquivo, p.comando].join(' '), card: cardProj,
+        vazioHtml: () => `<div class="cnt-vazio">${svgTar(ICONES_INI.sis)}<b>Nenhum projeto ainda</b><span class="mu">Adicione um app que está numa pasta do servidor (ex.: um server.js): o NervOS liga, para e mostra os logs dele.</span>${pode('projetos.gerenciar') ? '<button class="btn p" onclick="abrirSelectorApps()">＋ Adicionar projeto</button>' : ''}</div>`
+    },
+    cont: {
+        ...SECAO_CONTAINERS(true),
+        upd: x => (x.membros || [x]).some(m => m.atualizacao),
+        vazioHtml: () => `<div class="cnt-vazio">${svgTar(ICONES_INI.dk)}<b>Nenhum container no Docker ainda</b><span class="mu">Instale apps prontos (Jellyfin, Nextcloud, Minecraft...) pela Loja.</span>${podeAba(ABAS.find(a => a.k === 'loja')) ? `<button class="btn p" onclick="ir('loja')">Abrir a Loja</button>` : ''}</div>`
+    },
     // Inicio > Em execucao agora: apps do sistema e do Docker ligados, com os mesmos cards das outras listas
     exec: {
         vazio: 'Nada rodando agora.', on: () => true,
         texto: x => 'estado' in x || x.membros ? SECAO_CONTAINERS(false).texto(x) : SECOES.sis.texto(x),
-        card: x => 'estado' in x || x.membros ? SECAO_CONTAINERS(false).card(x) : cardProjeto(x)
+        card: x => 'estado' in x || x.membros ? SECAO_CONTAINERS(false).card(x) : cardProj(x)
     }
 };
 const FILTROS = {}, DADOS = {};
@@ -344,11 +598,18 @@ function desenharLista(k) {
     const sel = $('#fs-' + k);
     if (sel) sel.innerHTML = [['', `Todos (${l.length})`], ['on', `Online (${on})`], ['off', `Offline (${l.length - on})`]]
         .map(([v, t]) => `<option value="${v}" ${f.st === v ? 'selected' : ''}>${t}</option>`).join('');
+    const pilulas = $('#fa-' + k);   // aba Containers: filtros em pilulas, com contagem
+    if (pilulas) {
+        const n = { '': l.length, on, off: l.length - on, upd: sec.upd ? l.filter(sec.upd).length : 0 };
+        pilulas.querySelectorAll('[data-st]').forEach(b => { b.classList.toggle('on', b.dataset.st === f.st); b.setAttribute('aria-selected', b.dataset.st === f.st); b.lastElementChild.textContent = n[b.dataset.st]; });
+    }
     const termo = f.q.trim().toLowerCase();
-    const filt = l.filter(x => (!f.st || (f.st === 'on') === sec.on(x)) && (!termo || sec.texto(x).toLowerCase().includes(termo)));
+    const passa = x => !f.st || (f.st === 'upd' ? !!(sec.upd && sec.upd(x)) : (f.st === 'on') === sec.on(x));
+    const filt = l.filter(x => passa(x) && (!termo || sec.texto(x).toLowerCase().includes(termo)));
     const mostrar = sec.limite ? filt.slice(0, sec.limite) : filt;
-    el.innerHTML = mostrar.map(sec.card).join('')
-        || `<div class="card app-mini"><div class=mu>${l.length ? 'Nenhum app corresponde ao filtro.' : sec.vazio}</div></div>`;
+    const html = mostrar.map(sec.card).join('')
+        || (!l.length && sec.vazioHtml ? sec.vazioHtml() : `<div class="card app-mini"><div class=mu>${l.length ? 'Nenhum app corresponde ao filtro.' : sec.vazio}</div></div>`);
+    if (el.htmlAtual !== html) el.innerHTML = el.htmlAtual = html;   // nada mudou: nao redesenha (os icones nao piscam)
     const m = $('#m-' + k);
     if (m) m.innerHTML = filt.length > mostrar.length
         ? `<span class=mu>Mostrando ${mostrar.length} de ${filt.length}.</span> <a class="link" onclick="irComFiltro('${k}')">Ver todos na aba ${sec.aba === 'apps' ? 'Containers' : 'Projetos'} →</a>`
@@ -362,13 +623,41 @@ function irComFiltro(k) {
     ir(SECOES[k].aba);
 }
 
-// discos no Inicio: grade compacta (cabe muitos discos); acima de 90% fica em alerta
+// ---- Inicio: atalhos, medidores ao vivo, maquina e discos ----
+const ATALHOS_INI = [['atalhos', 'Meus apps'], ['loja', 'Loja'], ['arquivos', 'Arquivos'], ['processos', 'Processos'], ['graficos', 'Gráficos']];
+const ICONES_INI = {
+    atalhos: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+    loja: '<path d="M5 8h14l-1.2 11.5a1.5 1.5 0 0 1-1.5 1.5H7.7a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/>',
+    arquivos: '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
+    processos: '<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>',
+    graficos: '<path d="M4 20V4M4 20h16"/><path d="m7.5 15 4-4.5 3 3 5-6"/>',
+    exec: '<circle cx="12" cy="12" r="9"/><path d="m10 8.5 5.5 3.5-5.5 3.5z"/>',
+    sis: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>',
+    dk: '<path d="M12 2.5 3.5 7v10l8.5 4.5 8.5-4.5V7z"/><path d="M12 12 3.5 7M12 12l8.5-5M12 12v9.5"/>',
+};
+// cor pelo uso: verde, laranja a partir de 70%, vermelho a partir de 90%
+const nivelUso = p => p >= 90 ? 'alto' : p >= 70 ? 'medio' : '';
+const anelIni = p => `<svg class="ini-anel" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15.9" pathLength="100"/><circle class="v" cx="18" cy="18" r="15.9" pathLength="100" stroke-dasharray="${Math.max(0, Math.min(100, p || 0)).toFixed(1)} 100"/></svg>`;
+// rot, centro, linha1 e linha2 ja chegam escapados
+const medidorIni = (rot, p, centro, linha1, linha2, nivel) => `<div class="card ini-med ${nivel}">
+    <div class="ini-med-anel">${anelIni(p)}<b>${centro}</b></div>
+    <div class="ini-med-txt"><span class="proc-stat-rot" title="${rot}">${rot}</span><b>${linha1}</b><small class="mu">${linha2}</small></div>
+</div>`;
+
+// discos: clicar abre o disco na aba Arquivos (so os que o perfil pode abrir)
+const dentroArq = (f, base) => { const a = normArq(f), b = normArq(base); return a === b || a.startsWith(b + (/\\|^[a-z]:$/.test(b) ? '\\' : '/')); };
+const podeDisco = raiz => !!raiz && pode('arquivos.ver') && (ME.pastas || []).some(p => dentroArq(raiz, p));
+let AR_ABRIR = '';   // pasta que a aba Arquivos abre ao entrar
+function abrirDisco(raiz) { AR_ABRIR = raiz; ir('arquivos'); }
 const cartaoDisco = d => {
-    const p = (d.usado / d.total * 100) || 0;
-    return `<div class="disco ${p >= 90 ? 'cheio' : ''}">
-        <div class="disco-topo"><b title="${esc(d.ponto)}">${esc(d.ponto)}</b><span class="mu">${esc(d.rotulo || '')}</span><span class="pct">${p.toFixed(0)}%</span></div>
-        ${bar(p)}
-        <div class="mu">${gb(d.total - d.usado)} livres de ${gb(d.total)}</div>
+    const p = (d.usado / d.total * 100) || 0, abre = podeDisco(d.raiz);
+    return `<div class="ini-disco ${nivelUso(p)}${abre ? ' disco-link' : ''}"${abre ? ` role="button" tabindex="0" data-raiz="${esc(d.raiz)}" title="Abrir ${esc(d.ponto)} na aba Arquivos" onclick="abrirDisco(${q(d.raiz)})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();abrirDisco(${q(d.raiz)})}"` : ''}>
+        <span class="ini-disco-ico">${svgTar(ICONES_SIS.disco)}</span>
+        <div class="ini-disco-txt">
+            <div class="ini-disco-topo"><b title="${esc(d.ponto)}">${esc(d.ponto)}</b><span class="mu">${esc(d.rotulo || '')}</span><span class="pct">${p.toFixed(0)}%</span></div>
+            <div class="ini-barra"><i style="width:${Math.min(100, p).toFixed(1)}%"></i></div>
+            <small class="mu">${gb(d.total - d.usado)} livres de ${gb(d.total)}</small>
+        </div>
     </div>`;
 };
 
@@ -378,16 +667,35 @@ const chipTemp = (nome, t) => `<span class="temp ${corTemp(t)}" title="${esc(nom
 const SMART = { ok: ['OK', ''], falha: ['FALHA PREVISTA', 'offline'], desconhecido: ['sem dados', 'neutro'] };
 const cartaoFisico = d => {
     const [txt, cls] = SMART[d.smart] || SMART.desconhecido;
-    return `<div class="disco ${d.smart === 'falha' ? 'cheio' : ''}">
-        <div class="disco-topo"><b title="${esc(d.nome)}">${esc(d.nome)}</b><span class="status-pill ${cls}" title="Estado S.M.A.R.T. informado pelo disco">${txt}</span></div>
-        <div class="mu">${esc([d.tipo, d.interface].filter(Boolean).join(' · '))}${d.tamanho ? ' · ' + gb(d.tamanho) : ''}</div>
-        <div class="mu">${d.temp ? `<span class="${corTemp(d.temp) ? 'erro-txt' : ''}">${Math.round(d.temp)} °C</span>` : ''}${d.temp && d.horas != null ? ' · ' : ''}${d.horas != null ? `${Number(d.horas).toLocaleString('pt-BR')} h ligado` : ''}</div>
-        ${d.smart === 'falha' ? '<div class="erro-txt" style="font-size:13px;">O disco avisa que pode falhar: faça backup e troque.</div>' : ''}
+    const det = [esc([d.tipo, d.interface].filter(Boolean).join(' · ')), d.tamanho ? gb(d.tamanho) : '',
+        d.temp ? `<span class="${corTemp(d.temp) ? 'erro-txt' : ''}">${Math.round(d.temp)} °C</span>` : '', d.horas != null ? `${Number(d.horas).toLocaleString('pt-BR')} h ligado` : ''].filter(Boolean).join(' · ');
+    return `<div class="ini-disco${d.smart === 'falha' ? ' alto' : ''}">
+        <span class="ini-disco-ico">${svgTar(ICONES_SIS.disco)}</span>
+        <div class="ini-disco-txt">
+            <div class="ini-disco-topo"><b title="${esc(d.nome)}">${esc(d.nome)}</b><span class="status-pill ${cls}" title="Estado S.M.A.R.T. informado pelo disco">${txt}</span></div>
+            <small class="mu">${det}</small>
+            ${d.smart === 'falha' ? '<div class="erro-txt" style="font-size:13px;">O disco avisa que pode falhar: faça backup e troque.</div>' : ''}
+        </div>
     </div>`;
 };
-// bloco "Status do sistema" do Inicio (chega pelo tempo real a cada 3 s ou pela rota /api/stats)
+// processador, memoria, placa de video e sistema operacional
+const cartaoMaquina = (m, ramTotal) => {
+    const item = (ico, rotulo, nome, det) => `<div class="ini-maq"><span class="sis-ico" style="--h:${COR_SIS[ico]}">${svgTar(ICONES_SIS[ico])}</span><div><span class="proc-stat-rot">${rotulo}</span><b>${nome ? esc(nome) : '<span class="mu">identificando…</span>'}</b>${det ? `<small class="mu">${esc(det)}</small>` : ''}</div></div>`;
+    const c = m.cpu || {}, r = m.ram, so = m.so, gpus = m.gpus;
+    const total = r ? r.total : ramTotal, inteiro = total / 1073741824;
+    const nomesGpu = gpus && [...new Set(gpus.map(g => g.nome))];
+    return `<div class="ini-maqs">
+        ${item('cpu', 'Processador', c.nome, [c.nucleos ? `${c.nucleos} núcleos` : '', c.threads ? `${c.threads} threads` : ''].filter(Boolean).join(' · '))}
+        ${item('ram', 'Memória', `${inteiro.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} GB${r && r.tipo ? ' ' + r.tipo : ''}`, r ? [r.mhz ? `${r.mhz} MHz` : '', r.pentes ? `${r.pentes} pente${r.pentes === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') : '')}
+        ${item('gpu', 'Placa de vídeo', gpus ? nomesGpu.join(' + ') || 'não encontrada' : '', gpus ? gpus.filter(g => g.vram).map(g => `${Math.round(g.vram / 1024)} GB`).join(' + ') : '')}
+        ${item('so', 'Sistema operacional', so && `${so.nome}${so.kernel ? ' ' + so.versao : ''}`, so ? [so.kernel ? `kernel ${so.kernel}` : so.versao ? `versão ${so.versao}` : '', /64/.test(so.arq) ? '64 bits' : so.arq].filter(Boolean).join(' · ') : '')}
+    </div>`;
+};
+// medidores, maquina e discos do Inicio (chega pelo tempo real a cada 3 s ou pela rota /api/stats)
 function desenharStatus(s) {
     const el = $('#ini-status'); if (!el) return;
+    if (el.querySelector('.disco-link:active')) return;   // clique em andamento: redesenhar agora faria ele se perder
+    const foco = el.contains(document.activeElement) ? document.activeElement.dataset.raiz : null;
     const ram = (s.ram.usado / s.ram.total * 100) || 0;
     const ds = [...s.discos].sort((a, b) => String(a.ponto).localeCompare(String(b.ponto)));
     const temps = [
@@ -396,16 +704,34 @@ function desenharStatus(s) {
         ...(s.fisicos || []).filter(d => d.temp).map(d => [d.nome, d.temp])
     ].filter(Boolean);
     const fisicos = s.fisicos || [];
+    // disco do medidor: o maior (no empate, o primeiro da lista)
+    const princ = ds.reduce((a, d) => !a || d.total > a.total ? d : a, null), pd = princ ? (princ.usado / princ.total * 100) || 0 : 0;
+    const quente = temps.reduce((a, t) => !a || t[1] > a[1] ? t : a, null);
+    const c = (s.maquina && s.maquina.cpu) || {};
+    const up = $('#ini-up'); if (up && s.uptime) up.textContent = 'Servidor ligado há ' + duracao(s.uptime);
     el.innerHTML = `
-        <div class="stat-grid">
-            <div><div class=mu>CPU</div><div class=big>${s.cpu.uso.toFixed(0)}%</div>${bar(s.cpu.uso)}<div class=mu>${s.cpu.temp ? Math.round(s.cpu.temp) + ' °C' : 'Temperatura indisponível'}</div></div>
-            <div><div class=mu>Memória</div><div class=big>${ram.toFixed(0)}%</div>${bar(ram)}<div class=mu>${gb(s.ram.usado)} de ${gb(s.ram.total)}</div></div>
+        <div class="ini-medidores">
+            ${medidorIni('Processador', s.cpu.uso, s.cpu.uso.toFixed(0) + '%', s.cpu.temp ? Math.round(s.cpu.temp) + ' °C' : 'em uso agora', [c.nucleos ? c.nucleos + ' núcleos' : '', c.threads ? c.threads + ' threads' : ''].filter(Boolean).join(' · ') || 'temperatura indisponível', nivelUso(s.cpu.uso))}
+            ${medidorIni('Memória', ram, ram.toFixed(0) + '%', `${gb(s.ram.usado)} de ${gb(s.ram.total)}`, `${gb(s.ram.total - s.ram.usado)} livres`, nivelUso(ram))}
+            ${princ ? medidorIni('Disco ' + esc(princ.ponto), pd, pd.toFixed(0) + '%', `${gb(princ.total - princ.usado)} livres`, `de ${gb(princ.total)}`, nivelUso(pd)) : ''}
+            ${quente ? medidorIni('Temperatura', quente[1], Math.round(quente[1]) + '°', `${Math.round(quente[1])} °C`, `mais quente: ${esc(quente[0])}`, corTemp(quente[1]) === 'quente' ? 'alto' : corTemp(quente[1]) ? 'medio' : '')
+                : medidorIni('Temperatura', 0, '—', 'indisponível', 'nenhum sensor informado', 'neutro')}
         </div>
-        <div class="sec">Temperaturas</div>
-        ${temps.length ? `<div class="temps">${temps.map(([n, t]) => chipTemp(n, t)).join('')}</div>`
-            : '<div class="mu">O servidor não informou nenhuma temperatura. Instalar o <code>lm-sensors</code> (CPU) e o <code>smartmontools</code> (discos) costuma resolver.</div>'}
-        ${ds.length ? `<div class="sec">Discos <span class="mu">${ds.length}</span></div><div class="discos-grid">${ds.map(cartaoDisco).join('')}</div>` : ''}
-        ${fisicos.length ? `<div class="sec">Saúde dos discos <span class="mu">S.M.A.R.T., atualizado a cada 5 min</span></div><div class="discos-grid">${fisicos.map(cartaoFisico).join('')}</div>` : ''}`;
+        <div class="ini-duas">
+            <div class="card ini-bloco">
+                <div class="ini-bloco-tit"><h3>Máquina</h3></div>
+                ${s.maquina ? cartaoMaquina(s.maquina, s.ram.total) : ''}
+                <div class="sec">Temperaturas <span class="mu">${temps.length || ''}</span></div>
+                ${temps.length ? `<div class="temps">${temps.map(([n, t]) => chipTemp(n, t)).join('')}</div>`
+                    : '<div class="mu">O servidor não informou nenhuma temperatura. Instalar o <code>lm-sensors</code> (CPU) e o <code>smartmontools</code> (discos) costuma resolver.</div>'}
+            </div>
+            <div class="card ini-bloco">
+                <div class="ini-bloco-tit"><h3>Armazenamento</h3>${ds.length ? `<span class="mu">${ds.length} partiç${ds.length === 1 ? 'ão' : 'ões'}</span>` : ''}</div>
+                ${ds.length ? `<div class="ini-discos">${ds.map(cartaoDisco).join('')}</div>` : '<div class="mu">Nenhum disco informado.</div>'}
+                ${fisicos.length ? `<div class="sec">Saúde dos discos <span class="mu">S.M.A.R.T., atualizado a cada 5 min</span></div><div class="ini-discos">${fisicos.map(cartaoFisico).join('')}</div>` : ''}
+            </div>
+        </div>`;
+    if (foco) { const d = [...el.querySelectorAll('.disco-link')].find(x => x.dataset.raiz === foco); if (d) d.focus({ preventScroll: true }); }
 }
 
 // ---- Docker ausente ou fechado: aviso com a acao certa ----
@@ -485,9 +811,10 @@ function mostrarAvisosDocker() {
     ['dk', 'cont'].forEach(k => {
         const l = $('#l-' + k); if (!l) return;
         const fora = DOCKER && !DOCKER.rodando;
-        const barra = $('#f-' + k) && $('#f-' + k).closest('.filtro-bar');
+        const barra = $('#f-' + k) && $('#f-' + k).closest('.filtro-bar, .tar-bar');
         if (barra) barra.style.display = fora ? 'none' : '';
-        if (fora) { l.innerHTML = `<div data-aviso-docker style="grid-column:1/-1;">${avisoDocker(DOCKER)}</div>`; const m = $('#m-' + k); if (m) m.innerHTML = ''; }
+        if (k === 'cont' && $('#cnt-resumo')) $('#cnt-resumo').style.display = fora ? 'none' : '';
+        if (fora) { l.innerHTML = `<div data-aviso-docker style="grid-column:1/-1;">${avisoDocker(DOCKER)}</div>`; l.htmlAtual = null; const m = $('#m-' + k); if (m) m.innerHTML = ''; }
     });
 }
 
@@ -502,6 +829,7 @@ async function render() {
     } finally {
         renderizando = false;
     }
+    atualizarMem();
 }
 
 const V = {
@@ -513,13 +841,26 @@ const V = {
         ]);
         // a estrutura (com os filtros) e montada uma vez; a cada 4 s so o conteudo e atualizado
         if (!$('#ini')) {
-            const partes = [];
-            if (s) partes.push('<div class="card" style="min-width:0;"><h3>Status do sistema</h3><div id="ini-status"></div></div>');
-            if (apps || dockerApps) partes.push(`<div class="card" style="min-width:0;"><div class="secao-topo"><h3>Em execução agora</h3>${barraFiltro('exec', false)}<span class="mu" id="exec-n"></span></div>${areaLista('exec')}<div class="mu" id="exec-aviso" style="margin-top:8px;"></div></div>`);
-            if (apps) partes.push(`<div class="card" style="min-width:0;"><div class="secao-topo"><h3>Apps do sistema</h3>${barraFiltro('sis')}</div>${areaLista('sis')}</div>`);
-            if (dockerApps) partes.push(`<div class="card" style="min-width:0;"><div class="secao-topo"><h3>Apps do Docker</h3>${barraFiltro('dk')}</div>${areaLista('dk')}</div>`);
-            if (!partes.length) partes.push(`<div class=card><h3>Bem-vindo, ${esc(ME.usuario)}</h3><div class=mu>Seu perfil ainda não tem permissões. Peça a um administrador para liberar o que você precisa.</div></div>`);
-            $('#m').innerHTML = `<div id="ini" style="display:grid;gap:18px;">${partes.join('')}</div>`;
+            const h = new Date().getHours(), oi = h < 5 ? 'Boa noite' : h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite';
+            // atalhos so para as abas que o perfil abre
+            const atalhos = ATALHOS_INI.filter(([k]) => podeAba(ABAS.find(a => a.k === k)))
+                .map(([k, n]) => `<button class="ini-atalho" onclick="ir('${k}')">${svgTar(ICONES_INI[k])}<span>${n}</span></button>`).join('');
+            const titulo = (ico, nome) => `<h3><span class="sis-ico" style="--h:${ico === 'dk' ? 205 : ico === 'sis' ? 30 : 140}">${svgTar(ICONES_INI[ico])}</span>${nome}</h3>`;
+            const partes = [`
+                <div class="card ini-hero">
+                    <div class="ini-hero-txt">
+                        <span class="proc-vivo">${s ? '<span class="pulso"></span>ao vivo' : ''}</span>
+                        <h2>${oi}, ${esc(ME.usuario)}</h2>
+                        <span class="mu"><span id="ini-up"></span><span id="ini-rodando"></span></span>
+                    </div>
+                    ${atalhos ? `<div class="ini-atalhos">${atalhos}</div>` : ''}
+                </div>`];
+            if (s) partes.push('<div id="ini-status" class="ini-status"></div>');
+            if (apps || dockerApps) partes.push(`<div class="card ini-lista"><div class="secao-topo">${titulo('exec', 'Em execução agora')}${barraFiltro('exec', false)}<span class="mu" id="exec-n"></span></div>${areaLista('exec')}<div class="mu" id="exec-aviso" style="margin-top:8px;"></div></div>`);
+            if (apps) partes.push(`<div class="card ini-lista"><div class="secao-topo">${titulo('sis', 'Apps do sistema')}${barraFiltro('sis')}</div>${areaLista('sis')}</div>`);
+            if (dockerApps) partes.push(`<div class="card ini-lista"><div class="secao-topo">${titulo('dk', 'Apps do Docker')}${barraFiltro('dk')}</div>${areaLista('dk')}</div>`);
+            if (partes.length === 1) partes.push(`<div class=card><h3>Bem-vindo, ${esc(ME.usuario)}</h3><div class=mu>Seu perfil ainda não tem permissões. Peça a um administrador para liberar o que você precisa.</div></div>`);
+            $('#m').innerHTML = `<div id="ini" class="ini">${partes.join('')}</div>`;
         }
         if (s) desenharStatus(s);
         if (apps) { DADOS.sis = apps.filter(p => p.tipo === 'local'); desenharLista('sis'); }
@@ -529,41 +870,68 @@ const V = {
         if ($('#l-exec')) {
             const dockerFora = !!(dockerApps && dockerApps.erroDocker);
             const sis = apps ? DADOS.sis.filter(SECOES.sis.on) : [], dk = dockerApps && !dockerFora ? DADOS.dk.filter(SECOES.dk.on) : [];
-            DADOS.exec = [...sis, ...dk].sort((a, b) => a.nome.localeCompare(b.nome));
+            DADOS.exec = [...sis, ...dk].sort((a, b) => tituloApp(a).localeCompare(tituloApp(b)));
             desenharLista('exec');
             $('#exec-n').textContent = DADOS.exec.length ? `${DADOS.exec.length} rodando · ${sis.length} do sistema · ${dk.length} do Docker` : '';
             $('#exec-aviso').textContent = dockerFora ? 'O Docker não está respondendo: os containers não aparecem aqui.' : '';
+            const r = $('#ini-rodando'); if (r) r.textContent = `${DADOS.exec.length} app${DADOS.exec.length === 1 ? '' : 's'} rodando`;
         }
     },
     async apps() {
         let l = null, falha = null;
         try { l = await api('/api/containers'); } catch (e) { if (!ehErroDocker(e)) throw e; falha = e; }
-        if (!$('#cont')) $('#m').innerHTML = `<div id="cont" class="card" style="min-width:0;"><div class="secao-topo"><h3>Containers</h3>${barraFiltro('cont')}<button class="btn" style="margin:0;" onclick="verificarAtualizacoes(this)" title="Procura versões novas das imagens (também é feito sozinho a cada 6 h)">Verificar atualizações</button>${ME.todosApps ? '<button class="btn" style="margin:0;" onclick="modalRecursos()" title="Espaço usado pelo Docker: imagens, volumes e redes">Imagens e volumes</button>' : ''}</div>${areaLista('cont')}</div>`;
+        // a estrutura (topo, resumo e filtros) e montada uma vez; a cada 4 s so o resumo e os cards mudam
+        if (!$('#cont')) {
+            const f = FILTROS.cont = FILTROS.cont || { q: '', st: '' };
+            const filtros = [['', 'Todos'], ['on', 'Online'], ['off', 'Offline'], ['upd', 'Com atualização']];
+            $('#m').innerHTML = `
+            <div class="card tar cnt" id="cont">
+                <div class="tar-topo">
+                    <span class="sis-ico" style="--h:205">${svgTar(ICONES_INI.dk)}</span>
+                    <div class="tar-tit"><h3>Containers</h3><span class="mu">Apps do Docker deste servidor: ligue, pare, abra, veja os logs e atualize.</span></div>
+                    <div class="cnt-topo-acoes">
+                        <button class="btn" onclick="verificarAtualizacoes(this)" title="Procura versões novas das imagens (também é feito sozinho a cada 6 h)">Verificar atualizações</button>
+                        ${ME.todosApps ? '<button class="btn" onclick="modalRecursos()" title="Espaço usado pelo Docker: imagens, volumes e redes">Imagens e volumes</button>' : ''}
+                        ${podeAba(ABAS.find(a => a.k === 'loja')) ? `<button class="btn p" onclick="ir('loja')">＋ Instalar app</button>` : ''}
+                    </div>
+                </div>
+                <div class="tar-resumo cnt-resumo" id="cnt-resumo"></div>
+                <div class="tar-bar">
+                    <div class="tar-filtros" id="fa-cont" role="tablist">${filtros.map(([v, n]) => `<button class="tar-filtro${f.st === v ? ' on' : ''}" data-st="${v}" role="tab" onclick="filtrarLista('cont', null, '${v}')">${n} <span></span></button>`).join('')}</div>
+                    <label class="proc-busca tar-busca"><span aria-hidden="true">⌕</span><input id="f-cont" type="search" placeholder="Buscar por nome, imagem ou porta" value="${esc(f.q)}" oninput="filtrarLista('cont', this.value)" autocomplete="off"></label>
+                </div>
+                <div class="grid apps-grid cnt-grade" id="l-cont"></div>
+                <div class="mais cnt-rodape" id="m-cont"></div>
+            </div>`;
+        }
         if (falha) { await statusDocker(); mostrarAvisosDocker(); return; }
         DOCKER = DOCKER && { ...DOCKER, rodando: true, abrindo: false }; mostrarAvisosDocker();
-        DADOS.cont = agruparContainers(l); desenharLista('cont');
+        DADOS.cont = agruparContainers(l); desenharLista('cont'); resumoCont();
     },
     async loja() {
+        // topo com a busca, bibliotecas e categorias em pilulas; instalacoes, avisos e os apps no mesmo bloco
         $('#m').innerHTML = `
-            <div style="display:grid;gap:14px;">
-                <div class="card" style="min-width:0;">
-                    <div class="loja-bar">
-                        <input id="lj-q" placeholder="Buscar app (nome, imagem ou descrição)..." autocomplete="off" value="${esc(LOJA.q)}">
-                        <select id="lj-bib"></select>
-                        <select id="lj-cat"></select>
-                        ${pode('loja.gerenciar') ? '<button class="btn" style="margin:0;" onclick="modalBibliotecas()">Bibliotecas</button>' : ''}
-                        <span class="mu" id="lj-n"></span>
-                    </div>
-                    <div id="lj-jobs"></div>
-                    <div data-aviso-docker id="lj-docker"></div>
+            <div class="card tar loja" id="loja">
+                <div class="tar-topo">
+                    <span class="sis-ico" style="--h:30">${svgTar(ICONES_INI.loja)}</span>
+                    <div class="tar-tit"><h3>Loja de apps</h3><span class="mu">Apps prontos para o Docker: escolha, ajuste as portas e as pastas e instale.</span></div>
+                    ${pode('loja.gerenciar') ? '<button class="btn" onclick="modalBibliotecas()" title="Adicionar, atualizar ou remover bibliotecas de apps">Bibliotecas</button>' : ''}
                 </div>
+                <div class="loja-busca-area">
+                    <label class="proc-busca loja-busca"><span aria-hidden="true">⌕</span><input id="lj-q" type="search" placeholder="Buscar app por nome, imagem ou descrição" autocomplete="off" value="${esc(LOJA.q)}"></label>
+                    <span class="mu loja-n" id="lj-n"></span>
+                </div>
+                <div class="loja-filtros">
+                    <div class="tar-filtros" id="lj-bibs" role="tablist" aria-label="Bibliotecas"></div>
+                    <div class="loja-cats" id="lj-cats" role="tablist" aria-label="Categorias" onwheel="rolarCats(event, this)"></div>
+                </div>
+                <div class="loja-jobs" id="lj-jobs"></div>
+                <div class="loja-aviso" data-aviso-docker id="lj-docker"></div>
                 <div id="lj-antes"></div>
-                <div class="lj-janela"><div class="grid" id="lj-lista"><div class=mu>Carregando...</div></div></div>
+                <div class="lj-janela"><div class="grid loja-grade" id="lj-lista"><div class=mu>Carregando...</div></div></div>
                 <div class="paginacao" id="lj-pag" role="navigation" aria-label="Páginas da loja"></div>
             </div>`;
         $('#lj-q').oninput = () => { clearTimeout(LOJA_BUSCA); LOJA_BUSCA = setTimeout(() => { LOJA.q = $('#lj-q').value; LOJA.pag = 1; carregarLoja(); }, 250); };
-        $('#lj-bib').onchange = () => { LOJA.bib = $('#lj-bib').value; LOJA.cat = ''; LOJA.pag = 1; carregarLoja(); };
-        $('#lj-cat').onchange = () => { LOJA.cat = $('#lj-cat').value; LOJA.pag = 1; carregarLoja(); };
         LOJA.pag = 1; JOBS_VISTOS = null;
         timer = setInterval(atualizarJobs, 2000);   // o ir() limpa este timer ao trocar de aba
         await Promise.all([carregarLoja(), carregarAntes(), atualizarJobs(), statusDocker().then(mostrarAvisosDocker)]);
@@ -571,119 +939,219 @@ const V = {
     },
     async projetos() {
         const l = await api('/api/projetos');
-        if (!$('#proj')) $('#m').innerHTML = `
-            <div id="proj" class="card" style="min-width:0;">
-                <div class="secao-topo"><h3>Projetos</h3>${barraFiltro('proj')}${pode('projetos.gerenciar') ? '<button class="btn p" style="margin:0;" onclick="abrirSelectorApps()">Adicionar</button>' : ''}</div>
-                ${areaLista('proj')}
+        // a estrutura e montada uma vez; a cada 4 s so o resumo e os cards mudam
+        if (!$('#proj')) {
+            const f = FILTROS.proj = FILTROS.proj || { q: '', st: '' };
+            const filtros = [['', 'Todos'], ['on', 'Online'], ['off', 'Offline']];
+            $('#m').innerHTML = `
+            <div class="card tar cnt" id="proj">
+                <div class="tar-topo">
+                    <span class="sis-ico" style="--h:30">${svgTar(ICONES_INI.sis)}</span>
+                    <div class="tar-tit"><h3>Projetos</h3><span class="mu">Apps que rodam direto neste servidor: o NervOS liga, para, mostra os logs e religa se caírem.</span></div>
+                    ${pode('projetos.gerenciar') ? '<div class="cnt-topo-acoes"><button class="btn p" onclick="abrirSelectorApps()">＋ Adicionar projeto</button></div>' : ''}
+                </div>
+                <div class="tar-resumo cnt-resumo" id="prj-resumo"></div>
+                <div class="tar-bar">
+                    <div class="tar-filtros" id="fa-proj" role="tablist">${filtros.map(([v, n]) => `<button class="tar-filtro${f.st === v ? ' on' : ''}" data-st="${v}" role="tab" onclick="filtrarLista('proj', null, '${v}')">${n} <span></span></button>`).join('')}</div>
+                    <label class="proc-busca tar-busca"><span aria-hidden="true">⌕</span><input id="f-proj" type="search" placeholder="Buscar por nome, pasta, arquivo ou porta" value="${esc(f.q)}" oninput="filtrarLista('proj', this.value)" autocomplete="off"></label>
+                </div>
+                <div class="grid apps-grid cnt-grade" id="l-proj"></div>
+                <div class="mais cnt-rodape" id="m-proj"></div>
             </div>`;
-        DADOS.proj = l; desenharLista('proj');
+        }
+        DADOS.proj = l; desenharLista('proj'); resumoProj();
     },
     async processos() {
+        PROC_VISTA.aberto = null; PROC_VISTA.limite = 200;
+        const th = (k, t, cls = '') => `<th class="${cls}"><a data-ord="${k}" onclick="ordenarProc('${k}')" title="Ordenar por ${t.toLowerCase()}">${t}</a></th>`;
+        const ordens = [['cpu', 'Mais CPU'], ['mem', 'Mais memória'], ['nome', 'Nome'], ['pid', 'PID'], ['usuario', 'Usuário']];
+        // como um gerenciador de tarefas: resumo no topo, busca e opcoes, tabela com rolagem propria e barra de status
         $('#m').innerHTML = `
-            <div class="card" style="min-width:0;">
-                <div class="proc-bar">
-                    <h3 style="margin:0;">Processos</h3>
-                    <input id="proc-f" placeholder="Filtrar por nome, PID ou usuário..." oninput="listarProc()" autocomplete="off" style="margin:0;">
-                    <select id="proc-o" onchange="listarProc()">
-                        <option value="cpu">Mais CPU</option>
-                        <option value="mem">Mais memória</option>
-                        <option value="nome">Nome</option>
-                        <option value="pid">PID</option>
-                    </select>
-                    <button class="btn" style="margin:0;" onclick="carregarProc()">Atualizar</button>
-                    <span class="mu" id="proc-n"></span>
+            <div class="card proc" id="proc">
+                <div class="proc-topo">
+                    <div class="proc-tit"><h3>Processos</h3><span class="proc-vivo" id="proc-vivo"></span></div>
+                    <div class="proc-resumo" id="proc-resumo"></div>
                 </div>
-                <div class="tabela-wrap">
-                    <table class="tabela">
-                        <thead><tr><th>Nome</th><th class="num">PID</th><th class="num">CPU</th><th class="num">Memória</th><th>Usuário</th><th></th></tr></thead>
+                <div class="proc-bar">
+                    <label class="proc-busca"><span aria-hidden="true">⌕</span><input id="proc-f" type="search" placeholder="Buscar processo (nome, PID, usuário…)" oninput="PROC_VISTA.limite = 200; listarProc()" autocomplete="off"></label>
+                    <label class="proc-ordem"><span class="mu">Ordenar</span><select id="proc-o" onchange="ordenarProc(this.value, true)" aria-label="Ordenar por">${ordens.map(([k, t]) => `<option value="${k}"${PROC_VISTA.ord === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+                    <label class="check proc-agrupar" title="Junta as várias cópias de um programa (ex.: chrome.exe) numa linha só"><input type="checkbox" id="proc-g"${PROC_VISTA.agrupar ? ' checked' : ''} onchange="agruparProc(this.checked)"><span>Agrupar pelo nome</span></label>
+                    <span class="proc-acoes">
+                        <button class="btn ic" id="proc-pausa" onclick="pausarProc()" title="${PROC_VISTA.pausado ? 'Continuar' : 'Pausar'} a atualização automática">${PROC_VISTA.pausado ? '▶' : '⏸'}</button>
+                        <button class="btn ic" onclick="carregarProc()" title="Atualizar agora">⟳</button>
+                    </span>
+                </div>
+                <div class="tabela-wrap proc-wrap">
+                    <table class="tabela proc-tabela">
+                        <thead><tr>${th('nome', 'Nome', 'proc-c-nome')}${th('pid', 'PID', 'num proc-pid')}${th('cpu', 'CPU', 'num proc-c-cpu')}${th('mem', 'Memória', 'num proc-c-mem')}${th('usuario', 'Usuário', 'proc-usu')}<th class="acao proc-c-acao"></th></tr></thead>
                         <tbody id="proc-t"><tr><td colspan="6" class="mu">Carregando...</td></tr></tbody>
                     </table>
                 </div>
+                <div class="proc-rodape"><span id="proc-n"></span><span>Clique num processo para ver os detalhes</span></div>
             </div>`;
-        timer = setInterval(carregarProc, 5000);   // o ir() limpa este timer ao trocar de aba
+        timer = setInterval(() => { if (!PROC_VISTA.pausado && !document.hidden) carregarProc(); }, 5000);   // o ir() limpa este timer ao trocar de aba
         await carregarProc();
     },
-    async arquivos(p = '') {
-        const j = await api('/api/arquivos?p=' + encodeURIComponent(p));
+    async arquivos(p) {
+        const entrou = p === undefined;
+        if (entrou) { p = AR_ABRIR; AR_ABRIR = ''; }   // entrou pela aba: comeca nos discos, ou no disco clicado no Inicio
+        // discos e pastas do painel "Este servidor": busca ao entrar na aba (a raiz ja traz a lista)
+        const [j, locais] = await Promise.all([api('/api/arquivos?p=' + encodeURIComponent(p)), p && (entrou || !AR_LOCAIS) ? api('/api/arquivos?p=').catch(() => null) : null]);
+        if (locais) AR_LOCAIS = locais.itens;
+        if (!j.caminho) AR_LOCAIS = j.itens;
         fecharMenuArq();
+        // historico de pastas (voltar/avancar), como num gerenciador de arquivos
+        if (entrou) { AR_HIST.voltar = []; AR_HIST.avancar = []; }
+        else if (j.caminho !== AR && !AR_HIST.andando) { AR_HIST.voltar.push(AR); AR_HIST.voltar.splice(0, AR_HIST.voltar.length - 50); AR_HIST.avancar = []; }
+        AR_HIST.andando = false;
         if (j.caminho !== AR) { AR_SEL.clear(); AR_ULTIMO = null; AR_VISTA.q = ''; }   // outra pasta: comeca sem selecao nem filtro
         AR = j.caminho; AR_RAIZ = j.raiz || ''; AR_ITENS = j.itens;
         const existem = new Set(j.itens.map(i => i.caminho));
         [...AR_SEL].forEach(f => { if (!existem.has(f)) AR_SEL.delete(f); });   // apagados/movidos saem da selecao
-        if (!j.caminho) {   // raiz: discos (com uso) e pastas liberadas para o perfil
-            $('#m').innerHTML = `<div class=card><div class="topo"><h3>Discos e pastas</h3>${pode('arquivos.apagar') ? '<button class="btn" style="margin:0;" onclick="modalLixeira()">🗑 Lixeira</button>' : ''}</div>${j.itens.length ? `<div class="discos-grid">${j.itens.map(i => {
-                const d = i.disco, pct = d && d.total ? (d.usado / d.total * 100) : null;
-                return `<a class="disco disco-link ${pct >= 90 ? 'cheio' : ''}" onclick="V.arquivos(${q(i.caminho)})">
-                    <div class="disco-topo"><b>${d ? '💽' : '📁'} ${esc(i.nome)}</b><span class="mu">${esc(d && d.rotulo || '')}</span>${pct !== null ? `<span class="pct">${pct.toFixed(0)}%</span>` : ''}</div>
-                    ${pct !== null ? bar(pct) + `<div class="mu">${gb(d.total - d.usado)} livres de ${gb(d.total)}</div>` : `<div class="mu">${d ? 'disco' : 'pasta liberada'}</div>`}
-                </a>`;
-            }).join('')}</div>` : '<div class=mu>Nenhum disco ou pasta liberado para o seu perfil. Peça a um administrador.</div>'}</div>`;
-            return;
-        }
-        const ed = pode('arquivos.editar');
+        const ed = pode('arquivos.editar'), raiz = !j.caminho, grade = AR_VISTA.modo === 'grade';
         const col = (k, t) => `<a class="${AR_VISTA.ord === k ? 'on' : ''}" onclick="ordenarArq('${k}')" title="Ordenar por ${t.toLowerCase()}">${t}${AR_VISTA.ord === k ? (AR_VISTA.inv ? ' ↓' : ' ↑') : ''}</a>`;
-        // barra normal e barra de selecao ficam no mesmo lugar (uma ou outra aparece);
-        // a normal nao e redesenhada, entao o filtro nao perde o foco
-        $('#m').innerHTML = `<div class="card arq" id="arq" oncontextmenu="menuArq(event, null)">
-<div class="arq-barra arq-normal">
-    <button class="btn arq-ic" onclick="V.arquivos(${q(j.pai)})" title="Voltar para a pasta acima (Backspace)">←</button>
-    <div class="trilha" role="navigation" aria-label="Caminho">${trilhaArq(j.caminho, AR_RAIZ, 'V.arquivos', true)}</div>
-    <span class="arq-ferramentas">
-        <input id="arq-q" type="search" placeholder="Filtrar…" autocomplete="off" value="${esc(AR_VISTA.q)}" oninput="AR_VISTA.q=this.value;desenharArquivos()">
-        ${ed ? `<button class="btn" onclick="novaPasta()">+ Pasta</button><label class="btn p">⬆ Enviar<input type=file multiple hidden onchange="enviar(this)"></label>` : ''}
-        <button class="btn arq-ic arq-menu-btn" onclick="menuArq(event, null)" title="Mais opções">⋯</button>
+        const ordens = [['nome', 'Nome'], ['tipo', 'Tipo'], ['tam', 'Tamanho'], ['mod', 'Modificado']];
+        // janela: navegacao + endereco + busca; barra de comandos (que vira a barra da selecao); painel "Este servidor"
+        // ao lado; conteudo com rolagem propria; barra de status. A barra normal nao e redesenhada (o filtro nao perde o foco)
+        $('#m').innerHTML = `<div class="card arq explorador modo-${grade ? 'grade' : 'lista'}${raiz ? ' na-raiz' : ''}" id="arq"${raiz ? '' : ' oncontextmenu="menuArq(event, null)"'}>
+<div class="arq-topo">
+    <span class="arq-nav">
+        <button class="btn arq-ic" onclick="arqHistorico(-1)" title="Voltar (Alt+←)" aria-label="Voltar"${AR_HIST.voltar.length ? '' : ' disabled'}>←</button>
+        <button class="btn arq-ic" onclick="arqHistorico(1)" title="Avançar (Alt+→)" aria-label="Avançar"${AR_HIST.avancar.length ? '' : ' disabled'}>→</button>
+        <button class="btn arq-ic" id="arq-acima" onclick="V.arquivos(${q(j.pai || '')})" title="Pasta acima (Backspace)" aria-label="Pasta acima"${raiz ? ' disabled' : ''}>↑</button>
+        <button class="btn arq-ic" onclick="V.arquivos(AR)" title="Atualizar (F5)" aria-label="Atualizar">⟳</button>
     </span>
+    <div class="arq-endereco" onclick="if (!event.target.closest('a, input')) editarEndereco()" title="Clique para digitar um caminho (Ctrl+L)">${trilhaEndereco()}</div>
+    ${raiz ? '' : `<label class="arq-busca"><span aria-hidden="true">⌕</span><input id="arq-q" type="search" placeholder="Buscar em ${esc(nomeArq(j.caminho))}" autocomplete="off" value="${esc(AR_VISTA.q)}" oninput="AR_VISTA.q=this.value;desenharArquivos()"></label>`}
+</div>
+<div class="arq-barra arq-normal">
+    ${raiz ? '<span class="mu">Escolha um disco ou uma pasta para abrir</span>' : `${ed ? `<button class="btn" onclick="novaPasta()">＋ Nova pasta</button><label class="btn p">⬆ Enviar<input type=file multiple hidden onchange="enviar(this)"></label><span class="arq-div"></span>` : ''}
+    <label class="arq-ordem"><span class="mu">Ordenar</span><select onchange="ordenarArq(this.value, true)" aria-label="Ordenar por">${ordens.map(([k, t]) => `<option value="${k}"${AR_VISTA.ord === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+    <button class="btn arq-ic" onclick="ordenarArq(AR_VISTA.ord)" title="${AR_VISTA.inv ? 'Decrescente' : 'Crescente'} (clique para inverter)">${AR_VISTA.inv ? '↓' : '↑'}</button>
+    <span class="arq-modos" role="group" aria-label="Exibição">
+        <button class="btn arq-ic${grade ? '' : ' on'}" onclick="modoArq('lista')" title="Detalhes" aria-pressed="${!grade}">☰</button>
+        <button class="btn arq-ic${grade ? ' on' : ''}" onclick="modoArq('grade')" title="Ícones grandes" aria-pressed="${grade}">▦</button>
+    </span>
+    <button class="btn arq-ic arq-menu-btn" onclick="menuArq(event, null)" title="Mais opções">⋯</button>`}
 </div>
 <div class="arq-barra arq-sel" id="arq-sel"></div>
-<div id="arq-area"></div>
-<div class="arq-cab"><input type="checkbox" class="arq-check" id="arq-todos" title="Selecionar tudo (Ctrl+A)" onclick="selecionarTudoArq(this.checked)">${col('nome', 'Nome')}<span class="arq-tam">${col('tam', 'Tamanho')}</span><span class="arq-data">${col('mod', 'Modificado')}</span><span></span></div>
-<div id="arq-lista"></div>
-<div class="arq-rodape mu"><span id="arq-n"></span>${ed ? '<span>Arraste arquivos do computador para cá para enviar · botão direito para mais opções</span>' : ''}</div>
+<div class="arq-corpo">
+    <aside class="arq-lado" aria-label="Este servidor">${ladoArq()}</aside>
+    <section class="arq-conteudo">
+        <div id="arq-area"></div>
+        ${raiz ? raizArq(j.itens) : `<div class="arq-cab"><input type="checkbox" class="arq-check" id="arq-todos" title="Selecionar tudo (Ctrl+A)" onclick="selecionarTudoArq(this.checked)">${col('nome', 'Nome')}<span class="arq-tipo">${col('tipo', 'Tipo')}</span><span class="arq-tam">${col('tam', 'Tamanho')}</span><span class="arq-data">${col('mod', 'Modificado')}</span><span></span></div>
+        <div id="arq-lista" class="arq-lista"></div>`}
+    </section>
+</div>
+<div class="arq-rodape"><span id="arq-n">${raiz ? `${j.itens.length} ${j.itens.length === 1 ? 'local' : 'locais'}` : ''}</span><span>${livreArq()}</span></div>
 </div>`;
+        if (raiz) return;
         desenharArquivos();
         const t = $('#arq .trilha'); if (t) t.scrollLeft = t.scrollWidth;   // caminho longo: mostra o fim (a pasta atual)
     },
     async usuarios() {
         const [us, ps, cat] = await Promise.all([api('/api/usuarios'), api('/api/perfis'), catalogoPerm()]);
         PERFIS = ps; USUARIOS = us;
-        const nomePerfil = id => (ps.find(p => p.id === id) || {}).nome || `${id} (removido)`;
+        const ativos = us.filter(u => u.ativo).length, online = us.filter(u => u.sessoes > 0).length, aparelhos = us.reduce((s, u) => s + (u.sessoes || 0), 0), trocar = us.filter(u => u.trocarSenha).length;
+        const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+        const cartao = (rot, val, sub, cls = '') => `<div class="proc-stat tar-stat ${cls}"><span class="proc-stat-rot">${rot}</span><b>${val}</b><small>${sub}</small></div>`;
+        // resumo, alternar entre usuarios e perfis e cartoes (busca e filtros sem buscar de novo no servidor)
         $('#m').innerHTML = `
-            <div style="display:grid;gap:18px;">
-                <div class="card" style="min-width:0;">
-                    <div class="topo"><h3 style="margin:0;">Usuários</h3><button class="btn p" style="margin:0;" onclick="modalUsuario()">Novo usuário</button></div>
-                    <div class="tabela-wrap" style="margin-top:12px;">
-                        <table class="tabela">
-                            <thead><tr><th>Usuário</th><th>Perfil</th><th>Situação</th><th>Último acesso</th><th class="num">Aparelhos</th><th></th></tr></thead>
-                            <tbody>${us.map(u => `
-                                <tr>
-                                    <td>${esc(u.usuario)}${u.usuario === ME.usuario ? ' <span class="tag">você</span>' : ''}${u.trocarSenha ? ' <span class="tag" title="Precisa criar uma senha nova no próximo acesso">trocar senha</span>' : ''}</td>
-                                    <td>${esc(nomePerfil(u.perfil))}</td>
-                                    <td>${u.ativo ? '<span class="status-pill" style="margin:0;">ativo</span>' : '<span class="status-pill offline" style="margin:0;">desativado</span>'}</td>
-                                    <td class="mu">${u.ultimoAcesso ? new Date(u.ultimoAcesso).toLocaleString('pt-BR') : 'nunca entrou'}</td>
-                                    <td class="num">${u.sessoes ? `<a class="link" onclick="modalSessoes(${q(u.usuario)})" title="Ver e desconectar os aparelhos">${u.sessoes} conectado${u.sessoes === 1 ? '' : 's'}</a>` : '<span class="mu">nenhum</span>'}</td>
-                                    <td class="acao"><button class="btn" onclick="modalUsuario(${q(u.usuario)})">Editar</button>${u.usuario === ME.usuario ? '' : ` <button class="btn d" onclick="excluirUsuario(${q(u.usuario)})">Excluir</button>`}</td>
-                                </tr>`).join('')}
-                            </tbody>
-                        </table>
-                    </div>
+            <div class="card usr" id="usr">
+                <div class="tar-topo">
+                    <div class="tar-tit"><h3>Usuários e perfis</h3><span class="mu">Quem pode entrar no painel e o que cada perfil pode fazer.</span></div>
+                    <div class="usr-novos"><button class="btn" onclick="modalPerfil()">＋ Novo perfil</button><button class="btn p" onclick="modalUsuario()">＋ Novo usuário</button></div>
                 </div>
-                <div class="card" style="min-width:0;">
-                    <div class="topo"><h3 style="margin:0;">Perfis</h3><button class="btn p" style="margin:0;" onclick="modalPerfil()">Novo perfil</button></div>
-                    <div class="mu">Um perfil é um conjunto de permissões. Cada usuário tem um perfil; mudar o perfil vale na hora para todos que o usam.</div>
-                    <div class="grid" style="margin-top:12px;">${ps.map(p => `
-                        <div class="card">
-                            <h3>${esc(p.nome)}${p.sistema ? ' <span class="tag">fixo</span>' : ''}</h3>
-                            <div class=mu>${esc(p.descricao || 'Sem descrição')}</div>
-                            <div class=mu>${p.permissoes.length} de ${cat.permissoes.length} permissões · ${p.usuarios} usuário${p.usuarios === 1 ? '' : 's'}</div>
-                            <div class=mu>Apps: ${p.sistema || !p.apps ? 'todos' : [...p.apps.containers, ...p.apps.projetos].map(esc).join(', ') || 'nenhum'}</div>
-                            <div class=mu>Arquivos: ${p.acesso.todos ? 'todos os discos' : (p.acesso.discos.length || p.acesso.pastas.length) ? [...p.acesso.discos, ...p.acesso.pastas].map(esc).join(', ') : 'tudo bloqueado'}</div>
-                            <div>${p.sistema ? '<span class=mu>Sempre tem acesso total.</span>' : `<button class="btn" onclick="modalPerfil(${q(p.id)})">Editar permissões</button><button class="btn d" onclick="excluirPerfil(${q(p.id)})">Excluir</button>`}</div>
-                        </div>`).join('')}
-                    </div>
+                <div class="usr-resumo">
+                    ${cartao('Usuários', us.length, us.length - ativos ? `${plural(ativos, 'ativo', 'ativos')} · ${plural(us.length - ativos, 'desativado', 'desativados')}` : 'todos ativos')}
+                    ${cartao('Conectados agora', online, aparelhos ? plural(aparelhos, 'aparelho', 'aparelhos') : 'ninguém no painel', online ? 'tar-stat-ok' : '')}
+                    ${cartao('Perfis', ps.length, `${plural(ps.filter(p => !p.sistema).length, 'personalizado', 'personalizados')} + administrador`)}
+                    ${trocar ? cartao('Trocar senha', trocar, 'no próximo acesso', 'tar-stat-rodando') : ''}
                 </div>
+                <div class="tar-bar usr-bar">
+                    <div class="usr-abas" role="tablist">
+                        <button class="usr-aba" data-a="usuarios" role="tab" onclick="abaUsr('usuarios')">Usuários <span>${us.length}</span></button>
+                        <button class="usr-aba" data-a="perfis" role="tab" onclick="abaUsr('perfis')">Perfis <span>${ps.length}</span></button>
+                    </div>
+                    <div class="tar-filtros" id="usr-filtros"></div>
+                    <label class="proc-busca tar-busca"><span aria-hidden="true">⌕</span><input id="usr-q" type="search" placeholder="Buscar usuário ou perfil" value="${esc(USR_VISTA.q)}" oninput="USR_VISTA.q = this.value; desenharUsr()" autocomplete="off"></label>
+                </div>
+                <div id="usr-corpo" class="tar-grade usr-grade"></div>
             </div>`;
+        desenharUsr();
     }
 };
+
+// ---- nome exibido no card, na edicao de um app ----
+const campoNome = x => `<input id="ed-titulo" maxlength="40" value="${esc(x.titulo || '')}" data-era="${esc(x.titulo || '')}" placeholder="${esc(x.nome)}" autocomplete="off" aria-label="Nome no card">
+    <div class="mu">Vazio = nome original (<code>${esc(x.nome)}</code>). Muda só o que aparece no card: o app não reinicia.</div>`;
+const salvarNome = async rota => {
+    const i = $('#ed-titulo'); if (!i || i.value.trim() === i.dataset.era) return;
+    i.dataset.era = (await api(rota, { method: 'PUT', body: JSON.stringify({ titulo: i.value }) })).titulo;
+};
+// app do docker-compose: o card e do grupo, entao o nome dele tem um botao proprio
+function renomearGrupo(nome) {
+    const g = acharGrupo(nome); if (!g) return;
+    modalConfirmar('Renomear ' + tituloApp(g), `<div class="sec" style="margin-top:0;">Nome no card</div>${campoNome(g)}`, 'Salvar', async () => {
+        await salvarNome(`/api/containers-grupos/${encodeURIComponent(nome)}/nome`);
+        setTimeout(render, 0);
+    });
+}
+
+// ---- icone na edicao de um app: enviar uma imagem, colar um link ou voltar ao padrao ----
+let ICONE_ED = null;   // { mudou, atual, loja, padrao, pedido: {} | { png } | { url } }
+const campoIcone = (atual, loja, padrao) => {
+    ICONE_ED = { mudou: false, atual: atual || '', loja: loja || '', padrao, pedido: {} };
+    return `<div class="ic-campo">
+        <span id="ic-ver">${iconeApp(atual || loja, padrao)}</span>
+        <div class="ic-opcoes">
+            <label class="btn" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input').click()}">⬆ Enviar imagem<input type="file" accept="image/*" hidden data-livre onchange="iconeArquivo(this)"></label>
+            <input id="ic-url" data-livre value="${/^https?:/i.test(atual || '') ? esc(atual) : ''}" placeholder="ou cole o link de uma imagem (https://...)" autocomplete="off" spellcheck="false" oninput="iconeLink(this.value)">
+            <button type="button" class="btn" id="ic-tirar" onclick="iconePadrao()" ${atual ? '' : 'hidden'}>${loja ? 'Usar o da Loja' : 'Tirar ícone'}</button>
+        </div>
+        <div class="mu" id="ic-aviso"></div>
+    </div>`;
+};
+function mostrarIconeEd(u, aviso = '', tirar = true) {
+    const v = $('#ic-ver'); if (!v) return;
+    v.innerHTML = iconeApp(u || ICONE_ED.loja, ICONE_ED.padrao);
+    $('#ic-aviso').textContent = aviso; $('#ic-tirar').hidden = !tirar;
+}
+// qualquer formato que o navegador abre vira um PNG de 128x128 (o servidor so aceita esse)
+async function iconeArquivo(input) {
+    const f = input.files[0]; input.value = ''; if (!f) return;
+    const url = URL.createObjectURL(f);
+    try {
+        const img = new Image(); img.src = url; await img.decode();
+        const l = img.naturalWidth || 128, a = img.naturalHeight || 128, k = 128 / Math.max(l, a);
+        const c = document.createElement('canvas'); c.width = c.height = 128;
+        const x = c.getContext('2d'); x.imageSmoothingQuality = 'high';
+        x.drawImage(img, (128 - l * k) / 2, (128 - a * k) / 2, l * k, a * k);
+        const png = c.toDataURL('image/png');
+        if (!$('#ic-ver')) return;   // fechou a janela enquanto abria a imagem
+        Object.assign(ICONE_ED, { mudou: true, pedido: { png } });
+        $('#ic-url').value = '';
+        mostrarIconeEd(png, 'Imagem nova: salve para aplicar.');
+    } catch { if ($('#ic-aviso')) $('#ic-aviso').textContent = 'Não foi possível abrir esse arquivo como imagem.'; }
+    finally { URL.revokeObjectURL(url); }
+}
+let ICONE_LINK = null;
+function iconeLink(v) {
+    v = v.trim(); clearTimeout(ICONE_LINK);
+    if (!v) return iconePadrao();
+    Object.assign(ICONE_ED, { mudou: true, pedido: { url: v } });
+    ICONE_LINK = setTimeout(() => {
+        if (!/^https?:\/\/\S+$/i.test(v)) return mostrarIconeEd('', 'O link precisa começar com http:// ou https://');
+        ICONES_RUINS.delete(v); mostrarIconeEd(v, 'Link novo: salve para aplicar.');
+    }, 400);
+}
+function iconePadrao() {
+    clearTimeout(ICONE_LINK);
+    Object.assign(ICONE_ED, { mudou: !!ICONE_ED.atual, pedido: {} });
+    $('#ic-url').value = '';
+    mostrarIconeEd('', ICONE_ED.atual ? 'Salve para aplicar.' : '', false);
+}
+const salvarIcone = async rota => { if (ICONE_ED && ICONE_ED.mudou) { await api(rota, { method: 'PUT', body: JSON.stringify(ICONE_ED.pedido) }); ICONE_ED.mudou = false; } };
 
 // ---- editar container: as mesmas opcoes da instalacao (portas, variaveis, pastas); o servidor recria o container ----
 const linhaEnv = (n = '', v = '') => `<div class="ed-env"><input class="ed-env-n" value="${esc(n)}" placeholder="NOME" autocomplete="off" spellcheck="false"><input class="ed-env-v" value="${esc(v)}" placeholder="valor" autocomplete="off" spellcheck="false"><button type="button" class="btn" onclick="this.parentNode.remove()" title="Remover variável">✕</button></div>`;
@@ -699,26 +1167,30 @@ async function editarContainer(id) {
             <div class="vol-campo"><input class="in-vol" data-i="${i}" value="${v.tipo === 'pasta' ? esc(v.origem) : ''}" placeholder="${v.tipo === 'volume' && !v.anonimo ? `volume do Docker: ${esc(v.origem)}` : 'volume do Docker'}" autocomplete="off"><button type="button" class="btn" onclick="escolherPastaVolume(${i})" title="Escolher uma pasta do PC">📁 Selecionar</button></div>`).join('')}</div>
             <p class="mu">Trocar a pasta não copia os dados: o app passa a ver o que tem na pasta nova. O volume ou a pasta antiga continua guardado.</p>`
         : '<p class="mu">Este container não tem pastas montadas.</p>';
-    modalConfirmar('Editar ' + c.nome, `
+    modalConfirmar('Editar ' + tituloApp(c), `
         ${c.compose ? `<p class="aviso-txt">⚠ Este container faz parte do docker-compose <b>${esc(c.compose)}</b>. Se o compose for executado de novo, ele pode desfazer estas mudanças.</p>` : ''}
         <div class="mu" style="word-break:break-all;">Imagem: ${esc(c.imagem)}</div>
-        <p class="mu">Ao salvar, o container é recriado com a configuração nova${c.rodando ? ' e fica fora do ar por alguns segundos' : ''}. Dados e volumes são mantidos; se algo der errado, o container antigo volta como estava.</p>
+        <div class="sec">Nome no card</div>${campoNome(c)}
+        <div class="sec">Ícone</div>${campoIcone(c.icone, c.iconeLoja, '📦')}
+        <p class="mu">Trocar só o nome ou o ícone não mexe no app. Se mudar portas, variáveis ou pastas, o container é recriado com a configuração nova${c.rodando ? ' e fica fora do ar por alguns segundos' : ''}. Dados e volumes são mantidos; se algo der errado, o container antigo volta como estava.</p>
         <div class="sec">Portas <span class="mu">porta no PC para cada porta do app (vazio = não publica)</span></div>${portas}
         <div class="sec">Variáveis de ambiente <span class="mu">as que vêm da imagem não aparecem aqui</span></div>
         <div id="ed-envs">${c.env.map(e => linhaEnv(e.nome, e.valor)).join('')}</div>
         <button type="button" class="btn" onclick="document.getElementById('ed-envs').insertAdjacentHTML('beforeend', linhaEnv())">+ Variável</button>
         <div class="sec">Dados <span class="mu">vazio = volume do Docker; ou uma pasta do PC, ex.: /mnt/midia</span></div>${volumes}`,
-        'Salvar e recriar', async () => {
+        'Salvar', async () => {
             const portas = [], volumes = [];
             document.querySelectorAll('#confirm-modal .ed-porta').forEach(i => { portas[i.dataset.i] = i.value; });
             document.querySelectorAll('#confirm-modal .in-vol').forEach(i => { volumes[i.dataset.i] = i.value; });
             const env = [...document.querySelectorAll('#confirm-modal .ed-env')].map(r => ({ nome: r.querySelector('.ed-env-n').value.trim(), valor: r.querySelector('.ed-env-v').value }))
                 .filter(e => e.nome || e.valor);   // linha vazia: ignora
             const ok = $('#cf-ok'), rotulo = ok.textContent;
-            ok.textContent = 'Recriando…';
+            ok.textContent = 'Salvando…';
             try {
-                const r = await api(`/api/containers/${id}/config`, { method: 'PUT', body: JSON.stringify({ portas, env, volumes }) });
-                if (r.mudou) setTimeout(render, 0);
+                await salvarNome(`/api/containers/${id}/nome`);
+                await salvarIcone(`/api/containers/${id}/icone`);   // antes: se o container for recriado, o id muda
+                await api(`/api/containers/${id}/config`, { method: 'PUT', body: JSON.stringify({ portas, env, volumes }) });
+                setTimeout(render, 0);
             } finally { if (document.getElementById('cf-ok')) ok.textContent = rotulo; }
         }, 'modal-md');
 }
@@ -768,7 +1240,7 @@ async function desinstalarApp(id) {
     let p;
     try { p = await api(`/api/containers/${id}/desinstalar`); } catch (e) { if (e) alert(e.message); return; }
     const lista = (titulo, l) => l.length ? `<p style="margin:10px 0 4px;"><b>${titulo}</b></p><ul class="mu" style="margin:0;padding-left:18px;">${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
-    const corpo = `<p>Desinstalar <b>${esc(p.app)}</b>? Tudo isto será apagado do Docker:</p>`
+    const corpo = `<p>Desinstalar <b>${esc(rotuloApp({ nome: p.app, titulo: p.titulo }))}</b>? Tudo isto será apagado do Docker:</p>`
         + lista('Containers', p.containers) + lista('Imagens', p.imagens) + lista('Volumes (com os dados do app)', p.volumes) + lista('Redes', p.redes)
         + (p.mantidas.length ? `<p class="mu">Imagem mantida porque outro container também usa: ${esc(p.mantidas.join(', '))}</p>` : '')
         + (p.pastas.length ? `<p class="mu">Pastas do PC usadas pelo app <b>não</b> são apagadas: ${esc(p.pastas.join(', '))}</p>` : '')
@@ -875,6 +1347,16 @@ const TERMS = { lista: [], ativo: null, seq: 0, raiz: null, lado: false, fonte: 
 try { TERMS.fonte = Math.min(22, Math.max(9, Number(localStorage.termFonte) || 13)); TERMS.lado = localStorage.termLado === '1'; } catch { }
 const TERM_MAX = 200000;
 const TERM_TIPOS = { bash: 'Bash', sh: 'sh', container: 'Container' };
+const ICONES_TERM = {
+    parar: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>',
+    limpar: '<path d="M8 19.5h11.5"/><path d="M4.9 15.1 13.6 6.4a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8l-7.5 7.6H8.6z"/><path d="m9.5 10.5 4.5 4.5"/>',
+    copiar: '<rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>',
+    salvar: '<path d="M12 4.5v10.5M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/>',
+    duplicar: '<rect x="4.5" y="4.5" width="11" height="11" rx="1.5"/><path d="M19.5 8.5v9a2 2 0 0 1-2 2h-9"/><path d="M10 7.5v5M7.5 10h5"/>',
+    lado: '<rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M12 5v14"/>'
+};
+// botao da barra: icone + nome (no celular so o icone)
+const termIco = (k, nome) => `${svgTar(ICONES_TERM[k])}<span>${nome}</span>`;
 const termAtual = () => TERMS.lista.find(t => t.id === TERMS.ativo) || null;
 const termDe = id => TERMS.lista.find(t => t.id === id) || null;
 
@@ -962,31 +1444,33 @@ const termTitulo = t => t.nomeProprio || (t.tipo === 'container' ? t.nome : TERM
 function termRaiz() {
     if (TERMS.raiz) return TERMS.raiz;
     const r = document.createElement('div');
-    r.className = 'card'; r.id = 'term-aba';
+    r.className = 'card tar term'; r.id = 'term-aba';
     const win = pode('sistema.terminal'), cont = pode('containers.terminal') && pode('containers.ver');
     r.innerHTML = `
-        <div class="term-topo">
-            <div class="term-abas" id="term-abas" role="tablist"></div>
+        <div class="tar-topo">
+            <span class="sis-ico" style="--h:150">${svgTar(ICONES_CNT.terminal)}</span>
+            <div class="tar-tit"><h3>Terminal</h3><span class="mu" id="term-sub"></span></div>
             <div class="term-novo">
                 ${win ? `<button class="btn" onclick="abrirTerminal({ tipo: 'bash' })" title="Novo terminal Bash do servidor">+ Bash</button>
                 <button class="btn" onclick="abrirTerminal({ tipo: 'sh' })" title="Novo terminal sh do servidor">+ sh</button>` : ''}
                 ${cont ? `<button class="btn" onclick="termEscolherContainer(this)" title="Abrir o terminal de um container ligado">+ Container</button>` : ''}
             </div>
         </div>
-        <div class="term-ferr">
-            <button class="btn" onclick="termEnviar('\\x03')" title="Interrompe o comando que está rodando (Ctrl+C)">Ctrl+C</button>
-            <button class="btn" onclick="termLimpar()" title="Limpa a tela (Ctrl+L ou clear)">Limpar</button>
-            <button class="btn" onclick="termCopiar()" title="Copia todo o texto do terminal">Copiar</button>
-            <button class="btn" onclick="termSalvar()" title="Baixa o texto do terminal num arquivo .txt">Salvar .txt</button>
-            <button class="btn" onclick="termDuplicar()" title="Abre outro terminal igual, na mesma pasta">Duplicar</button>
-            <span class="term-sep"></span>
-            <button class="btn" onclick="termFonte(-1)" title="Diminuir a letra">A−</button>
-            <button class="btn" onclick="termFonte(1)" title="Aumentar a letra">A+</button>
-            <button class="btn" id="term-lado" onclick="termLado()" title="Mostra todos os terminais abertos ao mesmo tempo">Lado a lado</button>
-        </div>
-        ${win ? '<div class="mu term-dica">O Bash e o sh rodam no servidor com a conta que abriu o NervOS, sem passar pelas proteções do painel, e pedem a sua senha a cada terminal aberto.</div>' : ''}
-        <div class="term-paineis" id="term-paineis"></div>
-        <div class="term-vazio mu" id="term-vazio">Nenhum terminal aberto. Use os botões acima para abrir um.</div>`;
+        ${win ? '<div class="term-dica" role="note">O Bash e o sh rodam no servidor com a conta que abriu o NervOS, sem passar pelas proteções do painel, e pedem a sua senha a cada terminal aberto.</div>' : ''}
+        <div class="term-janela">
+            <div class="term-abas" id="term-abas" role="tablist"></div>
+            <div class="term-ferr" id="term-ferr">
+            <button class="btn" onclick="termEnviar('\\x03')" title="Interrompe o comando que está rodando (Ctrl+C)">${termIco('parar', 'Ctrl+C')}</button>
+            <button class="btn" onclick="termLimpar()" title="Limpa a tela (Ctrl+L ou clear)">${termIco('limpar', 'Limpar')}</button>
+            <button class="btn" onclick="termCopiar()" title="Copia todo o texto do terminal">${termIco('copiar', 'Copiar')}</button>
+            <button class="btn" onclick="termSalvar()" title="Baixa o texto do terminal num arquivo .txt">${termIco('salvar', 'Salvar .txt')}</button>
+            <button class="btn" onclick="termDuplicar()" title="Abre outro terminal igual, na mesma pasta">${termIco('duplicar', 'Duplicar')}</button>
+            <span class="term-fonte"><button class="btn" onclick="termFonte(-1)" title="Diminuir a letra" aria-label="Diminuir a letra">A−</button><button class="btn" onclick="termFonte(1)" title="Aumentar a letra" aria-label="Aumentar a letra">A+</button></span>
+            <button class="btn" id="term-lado" onclick="termLado()" title="Mostra todos os terminais abertos ao mesmo tempo">${termIco('lado', 'Lado a lado')}</button>
+            </div>
+            <div class="term-paineis" id="term-paineis"></div>
+            <div class="term-vazio cnt-vazio" id="term-vazio">${svgTar(ICONES_CNT.terminal)}<b>Nenhum terminal aberto</b><span class="mu">Use os botões <b>＋</b> no topo para abrir um. Os terminais continuam abertos ao trocar de aba do painel.</span></div>
+        </div>`;
     TERMS.raiz = r;
     termAplicarVisual();
     return r;
@@ -1005,6 +1489,10 @@ function termDesenharAbas() {
             <button class="term-x" onclick="event.stopPropagation();fecharTerminal(${t.id})" title="Fechar este terminal" aria-label="Fechar">✕</button>
         </div>`).join('');
     r.querySelector('#term-vazio').style.display = TERMS.lista.length ? 'none' : '';
+    r.querySelector('#term-ferr').style.display = r.querySelector('#term-abas').style.display = TERMS.lista.length ? '' : 'none';
+    const n = TERMS.lista.length, prontos = TERMS.lista.filter(t => t.estado === 'pronto').length;
+    r.querySelector('#term-sub').textContent = n ? `${n} ${n === 1 ? 'terminal aberto' : 'terminais abertos'}${prontos < n ? ` (${prontos} conectado${prontos === 1 ? '' : 's'})` : ''} · Alt+1…9 troca · clique duplo na aba renomeia`
+        : 'Linha de comando no navegador, em abas: abra quantos quiser.';
     TERMS.lista.forEach(t => { t.el.titulo.textContent = termTitulo(t); t.el.painel.classList.toggle('on', t.id === TERMS.ativo); });
     // contador no menu: lembra que ha terminais abertos mesmo em outra aba do painel
     const b = document.querySelector('nav button[data-k="terminal"]');
@@ -1296,20 +1784,41 @@ window.addEventListener('resize', () => {
 const FASES = { baixando: 'baixando imagem', criando: 'criando container', iniciando: 'iniciando', concluido: 'instalado ✔', erro: 'falhou' };
 
 const logoApp = a => a.logo ? `<img src="${esc(a.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'app-sem-logo',textContent:'📦'}))">` : '<div class="app-sem-logo">📦</div>';
+// biblioteca e categorias do app (a biblioteca NervOS fica destacada)
+const tagsApp = a => `<div class="loja-tags"><span class="loja-bib${a.biblioteca === 'nervos' ? ' nervos' : ''}">${esc(LOJA.bibs[a.biblioteca] || a.biblioteca)}</span>${(a.categorias || []).slice(0, 2).map(c => `<span class="loja-cat-mini">${esc(c)}</span>`).join('')}</div>`;
 // o card inteiro abre os detalhes; o botao Instalar vai direto para a instalacao
 const cardApp = a => `
-    <div class="card app-card clicavel" tabindex="0" role="button" title="Ver detalhes de ${esc(a.nome)}" onclick="detalhesApp(${q(a.chave)})" onkeydown="if((event.key==='Enter'||event.key===' ')&&event.target===this){event.preventDefault();detalhesApp(${q(a.chave)})}">
+    <div class="card app-card loja-card clicavel${a.instalado ? ' instalado' : ''}" tabindex="0" role="button" title="Ver detalhes de ${esc(a.nome)}" onclick="detalhesApp(${q(a.chave)})" onkeydown="if((event.key==='Enter'||event.key===' ')&&event.target===this){event.preventDefault();detalhesApp(${q(a.chave)})}">
         <div class="app-topo">
             ${logoApp(a)}
-            <div style="min-width:0;"><h3>${esc(a.nome)}</h3><span class="tag" style="margin:0;">${esc(LOJA.bibs[a.biblioteca] || a.biblioteca)}</span></div>
+            <div class="loja-nome"><h3>${esc(a.nome)}</h3>${tagsApp(a)}</div>
+            ${a.instalado ? '<span class="status-pill">instalado</span>' : ''}
         </div>
         <div class="mu app-desc">${esc(a.desc || 'Sem descrição.')}</div>
-        <div class="acoes">
-            ${a.instalado ? '<span class="status-pill" style="margin:0;">instalado</span>' : ''}
+        <div class="loja-pe">
             <button class="btn ${a.instalado ? '' : 'p'}" onclick="event.stopPropagation();modalInstalar(${q(a.chave)})">${a.instalado ? 'Instalar outra cópia' : 'Instalar'}</button>
             <span class="mu app-mais">Detalhes →</span>
         </div>
     </div>`;
+
+// bibliotecas e categorias: um clique filtra (a categoria volta para "todas" ao trocar de biblioteca)
+function filtrarLoja(tipo, v) {
+    if (tipo === 'bib') { if (LOJA.bib === v) return; LOJA.bib = v; LOJA.cat = ''; }
+    else { if (LOJA.cat === v) return; LOJA.cat = v; }
+    LOJA.pag = 1; carregarLoja();
+}
+function limparFiltrosLoja() {
+    LOJA.q = ''; LOJA.cat = ''; LOJA.bib = ''; LOJA.pag = 1;
+    const c = $('#lj-q'); if (c) c.value = '';
+    carregarLoja();
+}
+// a roda do mouse rola a faixa de categorias para o lado (so quando ela nao cabe na tela)
+function rolarCats(e, el) {
+    if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    const antes = el.scrollLeft;
+    el.scrollLeft += e.deltaY;
+    if (el.scrollLeft !== antes) e.preventDefault();   // no fim da faixa a pagina rola normalmente
+}
 
 // ---- detalhes de um app da loja: descricao completa, notas e o que ele precisa ----
 function fecharDetalhesApp() { const m = document.getElementById('app-modal'); if (m) m.remove(); }
@@ -1342,7 +1851,7 @@ async function detalhesApp(chave) {
             <div class="modal-b">
                 <div class="app-det-desc">${esc(a.sobre || a.desc || 'Este app não tem descrição.')}</div>
                 ${a.nota ? `<div class="sec">Notas do autor</div><div class="mu app-det-desc">${esc(a.nota)}</div>` : ''}
-                ${a.privilegiado ? '<p class="aviso-txt">⚠ Pede <b>modo privilegiado</b>: o container tem acesso total ao servidor.</p>' : ''}
+                ${a.privilegiado ? '<p class="aviso-txt">⚠ Pede <b>modo privilegiado</b>: o container tem acesso total ao servidor. Só o Administrador pode instalar.</p>' : ''}
                 <div class="sec">Detalhes técnicos</div>
                 <dl class="app-det-info">
                     <dt>Imagem</dt><dd><code>${esc(a.imagem)}</code>${hub ? ` · <a class="link" href="${esc(hub)}" target="_blank" rel="noopener noreferrer">ver no Docker Hub ↗</a>` : ''}</dd>
@@ -1370,11 +1879,18 @@ async function carregarLoja(direcao) {
         if (aba !== 'loja' || !$('#lj-lista')) return;
         LOJA.bibs = Object.fromEntries(j.bibliotecas.map(b => [b.id, b.nome]));
         LOJA.pag = j.pagina; LOJA.paginas = j.paginas; LOJA.itens = j.itens;
-        $('#lj-bib').innerHTML = '<option value="">Todas as bibliotecas</option>' + j.bibliotecas.map(b => `<option value="${esc(b.id)}" ${b.id === LOJA.bib ? 'selected' : ''}>${esc(b.nome)} (${b.total})</option>`).join('');
+        const todosBib = j.bibliotecas.reduce((s, b) => s + b.total, 0);
+        $('#lj-bibs').innerHTML = [['', 'Todas', todosBib], ...j.bibliotecas.map(b => [b.id, b.nome, b.total])]
+            .map(([id, nome, n]) => `<button class="tar-filtro${id === LOJA.bib ? ' on' : ''}" role="tab" aria-selected="${id === LOJA.bib}" onclick="filtrarLoja('bib', ${q(id)})">${esc(nome)} <span>${n}</span></button>`).join('');
         const cats = j.categorias.some(c => c.nome === LOJA.cat) || !LOJA.cat ? j.categorias : [{ nome: LOJA.cat, n: 0 }, ...j.categorias];
-        $('#lj-cat').innerHTML = '<option value="">Todas as categorias</option>' + cats.map(c => `<option value="${esc(c.nome)}" ${c.nome === LOJA.cat ? 'selected' : ''}>${esc(c.nome)} (${c.n})</option>`).join('');
-        $('#lj-n').textContent = `${j.total} app${j.total === 1 ? '' : 's'}`;
-        lista.innerHTML = j.itens.map(cardApp).join('') || '<div class=card><div class=mu>Nenhum app encontrado.</div></div>';
+        const faixa = $('#lj-cats');
+        faixa.innerHTML = [['', 'Todas as categorias', null], ...cats.map(c => [c.nome, c.nome, c.n])]
+            .map(([v, nome, n]) => `<button class="loja-cat${v === LOJA.cat ? ' on' : ''}" role="tab" aria-selected="${v === LOJA.cat}" onclick="filtrarLoja('cat', ${q(v)})">${esc(nome)}${n !== null ? ` <span>${n}</span>` : ''}</button>`).join('');
+        const ativa = faixa.querySelector('.on');   // categoria escolhida sempre a vista na faixa
+        if (ativa && (ativa.offsetLeft < faixa.scrollLeft || ativa.offsetLeft + ativa.offsetWidth > faixa.scrollLeft + faixa.clientWidth)) faixa.scrollLeft = ativa.offsetLeft - 24;
+        $('#lj-n').textContent = `${j.total} app${j.total === 1 ? '' : 's'}${LOJA.q || LOJA.cat || LOJA.bib ? ` encontrado${j.total === 1 ? '' : 's'}` : ` em ${j.bibliotecas.length} biblioteca${j.bibliotecas.length === 1 ? '' : 's'}`}`;
+        const filtrado = LOJA.q || LOJA.cat || LOJA.bib;
+        lista.innerHTML = j.itens.map(cardApp).join('') || `<div class="cnt-vazio">${svgTar(ICONES_INI.loja)}<b>Nenhum app encontrado</b><span class="mu">${filtrado ? 'Tente outra busca, categoria ou biblioteca.' : 'As bibliotecas ainda não têm apps.'}</span>${filtrado ? '<button class="btn" onclick="limparFiltrosLoja()">Limpar filtros</button>' : ''}</div>`;
         if (direcao) { lista.classList.remove('desliza-esq', 'desliza-dir'); void lista.offsetWidth; lista.classList.add(direcao > 0 ? 'desliza-esq' : 'desliza-dir'); }
         $('#lj-pag').innerHTML = paginacaoLoja(j.pagina, j.paginas);
     } catch (e) { if (e) lista.innerHTML = `<div class=card><div class=mu>${esc(e.message)}</div></div>`; }
@@ -1406,13 +1922,13 @@ const cardAntes = i => {
         i.ligado ? 'estava ligado' : 'estava desligado'
     ].filter(Boolean).join(' · ') : 'Instalado pela Loja antes do NervOS guardar a configuração: instale de novo escolhendo as portas e as pastas.';
     return `
-    <div class="card app-card">
+    <div class="card app-card loja-card antes">
         <div class="app-topo">
             ${logoApp(i)}
-            <div style="min-width:0;"><h3>${esc(i.nome)}</h3><span class="tag" style="margin:0;" title="${esc(i.imagem)}">${esc(i.app || i.imagem)}</span></div>
+            <div class="loja-nome"><h3>${esc(i.nome)}</h3><div class="loja-tags"><span class="loja-bib" title="${esc(i.imagem)}">${esc(i.app || i.imagem)}</span></div></div>
         </div>
         <div class="mu app-desc">${esc(info)}</div>
-        <div class="acoes">
+        <div class="loja-pe">
             ${memoria ? `<button class="btn p" onclick="reinstalarAntigo(${q(i.nome)})" ${i.reinstalavel ? '' : 'disabled title="Imagem sem nome e versão: não dá para baixar de novo"'}>Reinstalar</button>`
                 : `<button class="btn p" onclick="modalInstalar(${q(i.chave)}, ${q(i.nome)})">Instalar</button>`}
             <button class="btn" onclick="esquecerAntigo(${q(i.nome)})" title="Não mostrar mais aqui">Esquecer</button>
@@ -1427,12 +1943,12 @@ async function carregarAntes() {
     if (!ANTES.length) { el.innerHTML = ''; return; }
     const todos = ANTES.filter(i => i.origem === 'memoria' && i.reinstalavel);
     el.innerHTML = `
-        <div class="card" style="min-width:0;">
-            <div class="secao-topo"><h3>Instalados antes <span class="mu">(${ANTES.length})</span></h3>
-                ${todos.length > 1 ? `<button class="btn p" style="margin:0;" onclick="reinstalarTodos()">Reinstalar todos (${todos.length})</button>` : ''}</div>
+        <div class="loja-antes">
+            <div class="loja-antes-topo"><span class="sis-ico" style="--h:35">${svgTar('<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4h4"/><path d="M12 8.5V12l2.5 1.5"/>')}</span><h3>Instalados antes <span class="mu">(${ANTES.length})</span></h3>
+                ${todos.length > 1 ? `<button class="btn p" onclick="reinstalarTodos()">Reinstalar todos (${todos.length})</button>` : ''}</div>
             <div class="mu" style="margin-bottom:10px;">Apps que estavam no Docker e não existem mais (ex.: depois de formatar o servidor ou reinstalar o Docker).
                 <b>Reinstalar</b> recria com a mesma configuração: os dados em pastas do PC voltam; volumes do Docker que foram apagados começam vazios.</div>
-            <div class="grid">${ANTES.map(cardAntes).join('')}</div>
+            <div class="grid loja-grade">${ANTES.map(cardAntes).join('')}</div>
         </div>`;
 }
 const resumoAntes = i => `
@@ -1607,10 +2123,11 @@ async function abrirSelectorApps(edit) {
     bg.innerHTML = `
         <div class="modal" role="dialog" aria-modal="true">
             <div class="modal-h">
-                <h3>${APP_EDIT ? 'Editar projeto: ' + esc(APP_EDIT.nome) : 'Adicionar projeto'}</h3>
+                <h3>${APP_EDIT ? 'Editar projeto: ' + esc(tituloApp(APP_EDIT)) : 'Adicionar projeto'}</h3>
                 <button class="btn" style="margin:0;" onclick="fecharSelectorApps()" title="Fechar">✕</button>
             </div>
             <div class="modal-b">
+                ${APP_EDIT ? `<div class="sec" style="margin-top:0;">Nome no card</div>${campoNome(APP_EDIT)}<div class="sec">Ícone</div>${campoIcone(APP_EDIT.icone, '', '⚙️')}<div class="sec">Arquivo do app</div>` : ''}
                 <div class="mu" id="app-caminho" style="word-break:break-all;"></div>
                 <input id="app-filtro" placeholder="Filtrar nesta pasta..." oninput="listarApps()" autocomplete="off">
                 <div id="app-lista"></div>
@@ -1710,6 +2227,8 @@ async function salvarProjeto() {
     try {
         const porta = Number($('#apPorta').value);
         if (!Number.isInteger(porta) || porta < 1 || porta > 65535) throw new Error('Informe uma porta entre 1 e 65535.');
+        await salvarNome(`/api/projetos/${encodeURIComponent(APP_EDIT.nome)}/nome`);
+        await salvarIcone(`/api/projetos/${encodeURIComponent(APP_EDIT.nome)}/icone`);
         await api(`/api/projetos/${encodeURIComponent(APP_EDIT.nome)}`, {
             method: 'PUT',
             body: JSON.stringify({ porta, arquivo: APP_SEL ? APP_SEL.exe : null })
@@ -1737,45 +2256,125 @@ async function adicionarAppAuto(pasta, nome, executavel, porta = 3000) {
 }
 
 // ---- processos ----
-let PROCS = [], PROC_SELF = 0;
+let PROCS = [], PROC_SELF = 0, PROC_SIS = null;
+// ordenacao, agrupamento, pausa, quantas linhas mostrar e o que esta aberto (detalhes de um processo, grupos)
+const PROC_VISTA = { ord: 'cpu', inv: false, agrupar: false, pausado: false, limite: 200, aberto: null, grupos: new Set() };
+try { PROC_VISTA.agrupar = localStorage.procAgrupar === '1'; } catch { }
+// cada coluna tem a sua ordem natural: CPU e memoria do maior para o menor, o resto em ordem alfabetica/crescente
+const PROC_ORD = {
+    cpu: (a, b) => b.cpu - a.cpu, mem: (a, b) => b.mem - a.mem, pid: (a, b) => a.pid - b.pid,
+    nome: (a, b) => a.nome.localeCompare(b.nome, 'pt-BR'), usuario: (a, b) => a.usuario.localeCompare(b.usuario, 'pt-BR'),
+};
 
 async function carregarProc() {
     if (aba !== 'processos') return;
     try {
         const j = await api('/api/processos');
-        PROCS = j.lista; PROC_SELF = j.self;
-        listarProc();
+        PROCS = j.lista; PROC_SELF = j.self; PROC_SIS = j.sistema || null;
+        listarProc(); resumoProc();
     } catch (e) {
         const t = $('#proc-t');
         if (e && t) t.innerHTML = `<tr><td colspan="6" class="mu">${esc(e.message)}</td></tr>`;
     }
 }
 
+// cartoes do topo: quantos processos, CPU e memoria do servidor
+function resumoProc() {
+    const el = $('#proc-resumo'); if (!el) return;
+    const s = PROC_SIS || {}, cpu = s.cpu, usada = s.memTotal ? s.memTotal - s.memLivre : PROCS.reduce((t, p) => t + p.mem, 0), pm = s.memTotal ? usada / s.memTotal * 100 : null;
+    const cartao = (rot, val, sub, pct) => `<div class="proc-stat${pct >= 90 ? ' cheio' : ''}"><span class="proc-stat-rot">${rot}</span><b>${val}</b>${pct != null ? `<span class="arq-uso"><i style="width:${Math.min(100, pct).toFixed(0)}%"></i></span>` : ''}<small>${sub}</small></div>`;
+    el.innerHTML = cartao('Processos', PROCS.length, `${new Set(PROCS.map(p => p.nome.toLowerCase())).size} programas`)
+        + cartao('CPU', cpu == null ? '—' : `${cpu.toFixed(0)}%`, s.nucleos ? `${s.nucleos} núcleos lógicos` : 'uso total', cpu)
+        + cartao('Memória', pm == null ? tamMB(usada) : `${pm.toFixed(0)}%`, s.memTotal ? `${tamMB(usada)} de ${tamMB(s.memTotal)}` : 'usada pelos processos', pm);
+    const v = $('#proc-vivo');
+    if (v) v.innerHTML = PROC_VISTA.pausado ? '<i class="pulso parado"></i> atualização pausada' : `<i class="pulso"></i> ao vivo · ${new Date().toLocaleTimeString('pt-BR')}`;
+}
+
+function ordenarProc(k, nova) {
+    PROC_VISTA.inv = PROC_VISTA.ord === k && !nova ? !PROC_VISTA.inv : false;
+    PROC_VISTA.ord = k;
+    const s = $('#proc-o'); if (s) s.value = k;
+    listarProc();
+}
+function agruparProc(v) { PROC_VISTA.agrupar = v; PROC_VISTA.limite = 200; try { localStorage.procAgrupar = v ? '1' : '0'; } catch { } listarProc(); }
+function pausarProc() {
+    PROC_VISTA.pausado = !PROC_VISTA.pausado;
+    const b = $('#proc-pausa'); if (b) { b.textContent = PROC_VISTA.pausado ? '▶' : '⏸'; b.title = `${PROC_VISTA.pausado ? 'Continuar' : 'Pausar'} a atualização automática`; b.classList.toggle('on', PROC_VISTA.pausado); }
+    if (PROC_VISTA.pausado) resumoProc(); else carregarProc();
+}
+function abrirProc(pid) {
+    PROC_VISTA.aberto = PROC_VISTA.aberto === pid ? null : pid;
+    // agrupado: abre o grupo do processo (ex.: veio pelo link de pai/filho) e rola ate ele
+    const p = PROCS.find(x => x.pid === pid);
+    if (p && PROC_VISTA.agrupar && PROC_VISTA.aberto) PROC_VISTA.grupos.add(p.nome.toLowerCase());
+    listarProc();
+    const l = document.querySelector('#proc-t .proc-linha.aberto'); if (l) l.scrollIntoView({ block: 'nearest' });
+}
+function abrirGrupoProc(k) { PROC_VISTA.grupos.has(k) ? PROC_VISTA.grupos.delete(k) : PROC_VISTA.grupos.add(k); listarProc(); }
+
+// "mapa de calor" como no Gerenciador de Tarefas: quanto mais consome, mais forte a cor da celula
+const calorProc = (v, cheio) => v > 0 ? ` style="--calor:${Math.min(1, v / cheio).toFixed(2)}"` : '';
+const memPctProc = mb => PROC_SIS && PROC_SIS.memTotal ? mb / PROC_SIS.memTotal * 100 : 0;
+// "icone" do processo: a inicial do nome numa cor tirada do proprio nome (o mesmo programa tem sempre a mesma cor)
+const avatarProc = n => { let h = 0; for (const c of n.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) % 360; return `<span class="proc-av" style="--h:${h}" aria-hidden="true">${esc((n.replace(/^[^a-z0-9]+/i, '')[0] || '?').toUpperCase())}</span>`; };
+const podeEncerrarProc = p => pode('processos.encerrar') && !p.protegido && p.pid !== PROC_SELF;
+const celulasProc = p => `<td class="num proc-pid">${p.grupo ? '<span class="mu">—</span>' : p.pid}</td>
+            <td class="num calor"${calorProc(p.cpu, 50)}>${p.cpu.toFixed(1)}%</td>
+            <td class="num calor"${calorProc(memPctProc(p.mem), 15)}>${tamMB(p.mem)}</td>
+            <td class="proc-usu" title="${esc(p.usuario)}">${esc(p.usuario)}</td>`;
+const linhaProc = (p, filho) => {
+    const eu = p.pid === PROC_SELF, aberto = PROC_VISTA.aberto === p.pid;
+    return `<tr class="proc-linha${aberto ? ' aberto' : ''}${filho ? ' filho' : ''}" onclick="abrirProc(${p.pid})">
+            <td class="proc-nome"><div>${avatarProc(p.nome)}<span class="proc-nome-txt"><b>${esc(p.nome)}${eu ? ' <span class="tag">NervOS</span>' : ''}${p.protegido ? ' <span class="tag proc-sis" title="Processo crítico do sistema: não pode ser encerrado">sistema</span>' : ''}</b><small>${esc(p.caminho || ' ')}</small></span></div></td>
+            ${celulasProc(p)}
+            <td class="acao">${podeEncerrarProc(p) ? `<button class="btn d proc-encerrar" onclick="event.stopPropagation();encerrarProc(${p.pid}, ${q(p.nome)})">Encerrar</button>` : pode('processos.encerrar') ? '<span class="proc-cadeado" title="Protegido: não pode ser encerrado">🔒</span>' : ''}</td>
+        </tr>${aberto ? detalheProc(p) : ''}`;
+};
+// detalhes ao clicar: caminho completo, processo pai e filhos
+const detalheProc = p => {
+    const pai = PROCS.find(x => x.pid === p.pai), filhos = PROCS.filter(x => x.pai === p.pid);
+    return `<tr class="proc-det"><td colspan="6"><div class="proc-det-box">
+            <dl class="ficha">
+                <dt>Caminho</dt><dd>${esc(p.caminho || '—')}</dd>
+                <dt>PID</dt><dd>${p.pid}</dd>
+                <dt>Processo pai</dt><dd>${pai ? `<a onclick="abrirProc(${pai.pid})">${esc(pai.nome)}</a> <span class="mu">(PID ${pai.pid})</span>` : p.pai ? `PID ${p.pai}` : '—'}</dd>
+                <dt>Processos filhos</dt><dd>${filhos.length ? filhos.slice(0, 6).map(f => `<a onclick="abrirProc(${f.pid})">${esc(f.nome)}</a>`).join(', ') + (filhos.length > 6 ? ` <span class="mu">e mais ${filhos.length - 6}</span>` : '') : '—'}</dd>
+                <dt>Usuário</dt><dd>${esc(p.usuario || '—')}</dd>
+            </dl>
+            ${podeEncerrarProc(p) ? `<div class="acoes"><button class="btn d" onclick="encerrarProc(${p.pid}, ${q(p.nome)})">Encerrar processo</button></div>`
+                : p.protegido ? '<p class="mu">Processo crítico do sistema: não pode ser encerrado pelo painel.</p>' : p.pid === PROC_SELF ? '<p class="mu">Este é o próprio NervOS.</p>' : ''}
+        </div></td></tr>`;
+};
+
 function listarProc() {
     const tb = $('#proc-t'); if (!tb) return;
-    const f = ($('#proc-f').value || '').trim().toLowerCase();
-    const ord = {
-        cpu: (a, b) => b.cpu - a.cpu,
-        mem: (a, b) => b.mem - a.mem,
-        nome: (a, b) => a.nome.localeCompare(b.nome),
-        pid: (a, b) => a.pid - b.pid
-    }[$('#proc-o').value];
-    let l = PROCS.filter(p => !f || p.nome.toLowerCase().includes(f) || String(p.pid).includes(f) || p.usuario.toLowerCase().includes(f)).sort(ord);
-    const total = l.length;
-    l = l.slice(0, 200);
-    $('#proc-n').textContent = `${total} processo${total === 1 ? '' : 's'}${total > 200 ? ' (mostrando 200)' : ''}`;
-    const podeEncerrar = pode('processos.encerrar');
-    tb.innerHTML = l.map(p => `
-        <tr>
-            <td title="${esc(p.caminho)}">${esc(p.nome)}${p.pid === PROC_SELF ? ' <span class="tag">NervOS</span>' : ''}</td>
-            <td class="num">${p.pid}</td>
-            <td class="num">${p.cpu.toFixed(1)}%</td>
-            <td class="num">${p.mem} MB</td>
-            <td>${esc(p.usuario)}</td>
-            <td class="acao">${!podeEncerrar ? '' : p.protegido || p.pid === PROC_SELF
-            ? '<span class="mu">protegido</span>'
-            : `<button class="btn d" onclick="encerrarProc(${p.pid}, ${q(p.nome)})">Encerrar</button>`}</td>
-        </tr>`).join('') || '<tr><td colspan="6" class="mu">Nenhum processo encontrado.</td></tr>';
+    const f = ($('#proc-f').value || '').trim().toLowerCase(), { ord, inv, agrupar, limite } = PROC_VISTA;
+    const cmp = (a, b) => (inv ? -1 : 1) * PROC_ORD[ord](a, b) || a.pid - b.pid;
+    // seta no cabecalho da coluna ordenada (↓ = do maior para o menor)
+    const desce = ['cpu', 'mem'].includes(ord) !== inv;
+    document.querySelectorAll('#proc th a[data-ord]').forEach(a => { const on = a.dataset.ord === ord; a.classList.toggle('on', on); a.dataset.seta = on ? (desce ? ' ↓' : ' ↑') : ''; });
+    const l = PROCS.filter(p => !f || p.nome.toLowerCase().includes(f) || String(p.pid).includes(f) || p.usuario.toLowerCase().includes(f) || p.caminho.toLowerCase().includes(f));
+    let linhas;
+    if (agrupar) {   // uma linha por programa, com a soma do consumo; clicando, abre as copias
+        const g = new Map();
+        l.forEach(p => { const k = p.nome.toLowerCase(); if (!g.has(k)) g.set(k, []); g.get(k).push(p); });
+        linhas = [...g.entries()].map(([k, ps]) => ps.length === 1 ? ps[0] : {
+            grupo: k, nome: ps[0].nome, pid: Math.min(...ps.map(p => p.pid)), cpu: ps.reduce((s, p) => s + p.cpu, 0), mem: ps.reduce((s, p) => s + p.mem, 0),
+            usuario: new Set(ps.map(p => p.usuario)).size > 1 ? 'vários' : ps[0].usuario, caminho: ps[0].caminho, itens: ps.sort(cmp)
+        }).sort(cmp);
+    } else linhas = l.sort(cmp);
+    const total = linhas.length;
+    tb.innerHTML = linhas.slice(0, limite).map(p => {
+        if (!p.grupo) return linhaProc(p);
+        const aberto = PROC_VISTA.grupos.has(p.grupo);
+        return `<tr class="proc-linha proc-grupo${aberto ? ' aberto' : ''}" onclick="abrirGrupoProc(${q(p.grupo)})" title="${aberto ? 'Esconder' : 'Mostrar'} as ${p.itens.length} cópias">
+            <td class="proc-nome"><div><span class="proc-seta" aria-hidden="true">${aberto ? '▾' : '▸'}</span>${avatarProc(p.nome)}<span class="proc-nome-txt"><b>${esc(p.nome)} <span class="proc-qtd">${p.itens.length}</span></b><small>${esc(p.caminho || ' ')}</small></span></div></td>
+            ${celulasProc(p)}<td class="acao"></td>
+        </tr>${aberto ? p.itens.map(x => linhaProc(x, true)).join('') : ''}`;
+    }).join('') + (total > limite ? `<tr class="proc-mais"><td colspan="6"><button class="btn" onclick="PROC_VISTA.limite += 200; listarProc()">Mostrar mais (${total - limite} restantes)</button></td></tr>` : '')
+        || `<tr><td colspan="6" class="mu proc-vazio">${f ? 'Nenhum processo encontrado para essa busca.' : 'Nenhum processo.'}</td></tr>`;
+    const n = $('#proc-n');
+    if (n) n.textContent = `${l.length} processo${l.length === 1 ? '' : 's'}${f ? ` encontrado${l.length === 1 ? '' : 's'}` : ''}${agrupar ? ` · ${total} programa${total === 1 ? '' : 's'}` : ''}`;
 }
 
 function encerrarProc(pid, nome) {
@@ -1787,6 +2386,7 @@ function encerrarProc(pid, nome) {
         ${aviso}
         <label class="check"><input id="proc-arv" type="checkbox"> Encerrar também os processos filhos</label>`, 'Encerrar', async () => {
         await api(`/api/processos/${pid}/encerrar`, { method: 'POST', body: JSON.stringify({ arvore: $('#proc-arv').checked }) });
+        if (PROC_VISTA.aberto === pid) PROC_VISTA.aberto = null;
         carregarProc();
     });
 }
@@ -1844,6 +2444,96 @@ function logsProjeto(nome) {
 // ---- usuários e perfis ----
 let PERFIS = [], USUARIOS = [], CAT_PERM = null;   // carregados pela aba Usuarios
 const catalogoPerm = async () => CAT_PERM || (CAT_PERM = await api('/api/permissoes'));
+
+// ---- aba Usuarios: cartoes de usuarios e de perfis ----
+const USR_VISTA = { aba: 'usuarios', q: '', filtro: 'todos' };
+const matizNome = n => { let h = 0; for (const c of String(n).toLowerCase()) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const inicialNome = n => esc((String(n).replace(/^[^a-z0-9]+/i, '')[0] || '?').toUpperCase());
+const nomePerfilUsr = id => (PERFIS.find(p => p.id === id) || {}).nome || `${id} (removido)`;
+const FILTROS_USR = { todos: ['Todos', () => true], ativos: ['Ativos', u => u.ativo], conectados: ['Conectados', u => u.sessoes > 0], desativados: ['Desativados', u => !u.ativo] };
+// funcao (e nao constante): o svgTar e declarado mais abaixo no arquivo
+const svgPerfil = () => svgTar('<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.3 7.5 9.5 4.3-1.2 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/>');
+
+function abaUsr(a) { USR_VISTA.aba = a; desenharUsr(); }
+function filtroUsr(f) { USR_VISTA.filtro = f; desenharUsr(); }
+// "Usuários" de um perfil: mostra a lista de usuarios ja filtrada por ele
+function membrosPerfil(nome) {
+    Object.assign(USR_VISTA, { aba: 'usuarios', q: nome, filtro: 'todos' });
+    const i = $('#usr-q'); if (i) i.value = nome;
+    desenharUsr();
+}
+
+const cartaoUsuario = u => {
+    const eu = u.usuario === ME.usuario, on = u.sessoes > 0, p = PERFIS.find(x => x.id === u.perfil);
+    const terminal = (u.permissoesExtra || []).includes('sistema.terminal');
+    const tags = (u.trocarSenha ? '<span class="usr-tag aviso" title="Precisa criar uma senha nova no próximo acesso">🔑 trocar senha</span>' : '')
+        + (terminal ? `<span class="usr-tag perigo" title="Pode abrir o terminal do servidor mesmo sem ser administrador">⌨ terminal</span>` : '');
+    return `<article class="tar-item usr-item${u.ativo ? '' : ' inativo'}${eu ? ' eu' : ''}">
+        <div class="tar-cab usr-cab">
+            <span class="usr-av${on ? ' on' : ''}" style="--h:${matizNome(u.usuario)}" title="${on ? 'Conectado agora' : 'Desconectado'}">${inicialNome(u.usuario)}</span>
+            <div class="usr-nome"><b>${esc(u.usuario)}${eu ? ' <span class="tag">você</span>' : ''}</b>
+                <span class="usr-perfil${p && p.sistema ? ' admin' : ''}" style="--h:${matizNome(u.perfil)}">${esc(nomePerfilUsr(u.perfil))}</span></div>
+            <span class="usr-estado${u.ativo ? '' : ' off'}">${u.ativo ? 'ativo' : 'desativado'}</span>
+        </div>
+        <div class="tar-info">
+            <div><span class="tar-rot">Último acesso</span>${u.ultimoAcesso ? `<b title="${esc(new Date(u.ultimoAcesso).toLocaleString('pt-BR'))}">${esc(haQuanto(u.ultimoAcesso))}</b><small>${esc(fmtHora(u.ultimoAcesso, true))}</small>` : '<b class="mu">nunca entrou</b>'}</div>
+            <div><span class="tar-rot">Aparelhos</span>${on ? `<a class="usr-on" onclick="modalSessoes(${q(u.usuario)})" title="Ver e desconectar os aparelhos"><i></i>${u.sessoes} conectado${u.sessoes === 1 ? '' : 's'}</a>` : '<b class="mu">nenhum</b>'}</div>
+        </div>
+        ${tags ? `<div class="usr-tags">${tags}</div>` : ''}
+        <div class="tar-acoes">
+            <button class="btn" onclick="modalUsuario(${q(u.usuario)})">✎ Editar</button>
+            ${on ? `<button class="btn" onclick="modalSessoes(${q(u.usuario)})" title="Ver e desconectar os aparelhos">Aparelhos</button>` : ''}
+            <span class="tar-esp"></span>
+            ${eu ? '' : `<button class="btn ic d" onclick="excluirUsuario(${q(u.usuario)})" title="Excluir usuário" aria-label="Excluir usuário">🗑</button>`}
+        </div>
+    </article>`;
+};
+
+const cartaoPerfil = p => {
+    const todas = CAT_PERM ? CAT_PERM.permissoes : [], ids = new Set(p.permissoes);
+    const n = p.sistema ? todas.length : p.permissoes.length, perig = todas.filter(x => x.perigosa && (p.sistema || ids.has(x.id))).length;
+    const chips = (l, max = 4) => l.slice(0, max).map(x => `<span class="usr-chip">${esc(x)}</span>`).join('') + (l.length > max ? `<span class="usr-chip mais" title="${esc(l.slice(max).join(', '))}">+${l.length - max}</span>` : '');
+    const apps = p.sistema || !p.apps ? '<span class="usr-chip todos">todos</span>' : (() => { const l = [...p.apps.containers, ...p.apps.projetos]; return l.length ? chips(l) : '<span class="mu">nenhum</span>'; })();
+    const locais = [...p.acesso.discos, ...p.acesso.pastas];
+    const arquivos = p.acesso.todos ? '<span class="usr-chip todos">todos os discos</span>' : locais.length ? chips(locais, 3) : '<span class="erro-txt">tudo bloqueado</span>';
+    const membros = USUARIOS.filter(u => u.perfil === p.id);
+    return `<article class="tar-item usr-item usr-perfil-item${p.sistema ? ' sistema' : ''}" style="--h:${matizNome(p.id)}">
+        <div class="tar-cab usr-cab">
+            <span class="usr-pic">${svgPerfil()}</span>
+            <div class="usr-nome"><b>${esc(p.nome)}${p.sistema ? ' <span class="tag">fixo</span>' : ''}</b><small title="${esc(p.descricao || '')}">${esc(p.descricao || 'Sem descrição')}</small></div>
+        </div>
+        <div class="usr-perms">
+            <div class="usr-perms-top"><span><b>${n}</b> de ${todas.length} permissões</span>${perig ? `<span class="usr-tag perigo" title="Permissões sensíveis: dão controle amplo do servidor">⚠ ${perig} sensíve${perig === 1 ? 'l' : 'is'}</span>` : ''}</div>
+            <span class="arq-uso"><i style="width:${todas.length ? (n / todas.length * 100).toFixed(0) : 0}%"></i></span>
+        </div>
+        <dl class="usr-ficha">
+            <dt>Apps</dt><dd>${apps}</dd>
+            <dt>Arquivos</dt><dd>${arquivos}</dd>
+            <dt>Usuários</dt><dd>${p.usuarios ? `<a class="usr-membros" onclick="membrosPerfil(${q(p.nome)})" title="Ver os usuários deste perfil">${membros.slice(0, 5).map(u => `<i style="--h:${matizNome(u.usuario)}" title="${esc(u.usuario)}">${inicialNome(u.usuario)}</i>`).join('')}<span>${p.usuarios} usuário${p.usuarios === 1 ? '' : 's'}</span></a>` : '<span class="mu">ninguém usa</span>'}</dd>
+        </dl>
+        <div class="tar-acoes">${p.sistema ? '<span class="mu">Sempre tem acesso total.</span>'
+            : `<button class="btn" onclick="modalPerfil(${q(p.id)})">✎ Editar permissões</button><span class="tar-esp"></span><button class="btn ic d" onclick="excluirPerfil(${q(p.id)})" title="Excluir perfil" aria-label="Excluir perfil">🗑</button>`}</div>
+    </article>`;
+};
+
+function desenharUsr() {
+    const el = $('#usr-corpo'); if (!el) return;
+    const k = USR_VISTA.q.trim().toLowerCase(), perfis = USR_VISTA.aba === 'perfis';
+    document.querySelectorAll('#usr .usr-aba').forEach(b => { const on = b.dataset.a === USR_VISTA.aba; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+    const fs = $('#usr-filtros');
+    if (perfis) {
+        fs.innerHTML = '';
+        const l = PERFIS.filter(p => !k || p.nome.toLowerCase().includes(k) || (p.descricao || '').toLowerCase().includes(k));
+        el.innerHTML = l.map(cartaoPerfil).join('') || '<div class="mu tar-nada">Nenhum perfil encontrado.</div>';
+        return;
+    }
+    fs.innerHTML = Object.entries(FILTROS_USR).map(([f, [nome, fn]]) => `<button class="tar-filtro${USR_VISTA.filtro === f ? ' on' : ''}" onclick="filtroUsr('${f}')">${nome} <span>${USUARIOS.filter(fn).length}</span></button>`).join('');
+    // voce primeiro, depois os ativos e por nome
+    const l = USUARIOS.filter(FILTROS_USR[USR_VISTA.filtro][1])
+        .filter(u => !k || u.usuario.toLowerCase().includes(k) || nomePerfilUsr(u.perfil).toLowerCase().includes(k))
+        .sort((a, b) => (b.usuario === ME.usuario) - (a.usuario === ME.usuario) || b.ativo - a.ativo || a.usuario.localeCompare(b.usuario, 'pt-BR'));
+    el.innerHTML = l.map(cartaoUsuario).join('') || `<div class="mu tar-nada">Nenhum usuário ${k ? 'encontrado para essa busca' : 'aqui'}.</div>`;
+}
 
 function modalUsuario(usuario) {
     const u = usuario ? USUARIOS.find(x => x.usuario === usuario) : null;
@@ -1963,23 +2653,160 @@ function minhaSenha() {
             await api('/api/me/senha', { method: 'POST', body: JSON.stringify({ atual: $('#ms-atual').value, nova: $('#ms-nova').value }) });
             alert('Senha alterada. Outros aparelhos conectados com a sua conta foram desconectados.');
         });
-    // Cancelar volta para a tela Sistema, de onde a troca de senha e aberta
-    const cancelar = document.querySelector('#confirm-modal .modal-f .btn:not(.p)');
-    if (cancelar) { cancelar.textContent = 'Voltar'; cancelar.onclick = () => modalSistema(); }
 }
 
-// ---- sistema: reiniciar o NervOS e inicializacao ----
-async function modalSistema() {
-    const conta = `
-        <div class="sec" style="margin-top:0;">Minha conta</div>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-            <span><b>${esc(ME.usuario)}</b> <span class="mu">· ${esc(ME.perfil ? ME.perfil.nome : 'sem perfil')}</span></span>
-            <button class="btn" style="margin:0;" onclick="minhaSenha()">Trocar minha senha</button>
-            <button class="btn" style="margin:0;" onclick="modalSessoes()">Aparelhos conectados</button>
+// ---- aba Sistema: a maquina (para quem ve o status), a propria conta e o NervOS (reiniciar, porta, inicializacao, backup) ----
+const duracao = s => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} dia${d === 1 ? '' : 's'} e ${h} h` : h ? `${h} h e ${m} min` : `${m} min`; };
+const ghz = v => v ? v.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + ' GHz' : '';
+const tamCache = b => b ? (b >= 1048576 ? b / 1048576 + ' MB' : b / 1024 + ' KB') : '';
+const tamDisco = b => b >= 1e12 ? (b / 1e12).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' TB' : Math.round(b / 1e9) + ' GB';   // como vem escrito no disco
+// lista "rotulo: valor" que pula o que nao veio
+const ficha = l => `<dl class="ficha">${l.filter(([, v]) => v !== '' && v != null && v !== false).map(([r, v]) => `<dt>${r}</dt><dd>${v === true ? 'sim' : esc(v)}</dd>`).join('')}</dl>`;
+// ---- aba Sistema ----
+// icones das secoes (tracos de 24x24, desenhados por svgTar na hora de montar a aba)
+const ICONES_SIS = {
+    servidor: '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/>',
+    cpu: '<rect x="6" y="6" width="12" height="12" rx="1.5"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 2.5v3M15 2.5v3M9 18.5v3M15 18.5v3M2.5 9h3M2.5 15h3M18.5 9h3M18.5 15h3"/>',
+    ram: '<rect x="2.5" y="7" width="19" height="9" rx="1"/><path d="M6 10v3M10 10v3M14 10v3M18 10v3M5 16v2.5M19 16v2.5"/>',
+    gpu: '<rect x="2.5" y="6" width="19" height="11" rx="1.5"/><circle cx="15" cy="11.5" r="3"/><path d="M6 9.5h4M6 13.5h4M5 17v2"/>',
+    placa: '<rect x="3.5" y="3.5" width="17" height="17" rx="1.5"/><rect x="7" y="7" width="5" height="5"/><path d="M15 7h2M15 10h2M7 15.5h10"/>',
+    so: '<rect x="3" y="4" width="18" height="13" rx="1.5"/><path d="M8 21h8M12 17v4"/>',
+    disco: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    rede: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>',
+    nervos: '<path d="M12 2.5 3.5 7v10l8.5 4.5 8.5-4.5V7z"/><path d="M12 12 3.5 7M12 12l8.5-5M12 12v9.5"/>',
+    energia: '<path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/>',
+    estado: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4v4.5H8"/><path d="M12 8v4l3 2"/>',
+    backup: '<path d="M12 3v12M7.5 10.5 12 15l4.5-4.5"/><path d="M4 17v2.5h16V17"/>',
+    conta: '<circle cx="12" cy="8.5" r="4"/><path d="M4 20.5c1.2-4 4.3-6 8-6s6.8 2 8 6"/>',
+};
+// cor de cada secao (matiz do hsl)
+const COR_SIS = { servidor: 0, cpu: 205, ram: 275, gpu: 140, placa: 30, so: 350, disco: 48, rede: 185, nervos: 0, energia: 40, estado: 160, backup: 220, conta: 300 };
+const cardSis = (ico, titulo, corpo, extra = '', id = '') => `<div class="card sis-card${extra}"${id ? ` id="${id}"` : ''} style="--h:${COR_SIS[ico] ?? 0}"><div class="sis-titulo"><span class="sis-ico">${svgTar(ICONES_SIS[ico] || '')}</span><h3>${titulo}</h3></div>${corpo}</div>`;
+const tabelaSis = (cab, linhas) => linhas.length ? `<div class="tabela-wrap"><table class="tabela"><thead><tr>${cab.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${linhas.map(l => `<tr>${l.map(x => `<td>${x === '' || x == null ? '<span class="mu">—</span>' : esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '';
+// numeros grandes no alto do cartao: [valor, legenda]; pula os vazios
+const specsSis = l => { l = l.filter(([v]) => v !== '' && v != null && v !== false); return l.length ? `<div class="sis-specs">${l.map(([v, r]) => `<div><b>${esc(v)}</b><span>${r}</span></div>`).join('')}</div>` : ''; };
+const secaoSis = (id, titulo, sub) => `<div class="sis-secao sis-larga" id="${id}"><h3>${titulo}</h3><span class="mu">${sub}</span></div>`;
+function irSecaoSis(id) { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+
+function desenharMaquina(m) {
+    const el = $('#sis-maquina'); if (!el) return;
+    if (!m) { el.innerHTML = cardSis('servidor', 'Esta máquina', '<div class="mu"><span class="giro"></span> Lendo as peças do servidor… (no Windows a primeira leitura leva alguns segundos)</div>', ' sis-larga'); return; }
+    const c = m.cpu || {}, r = m.ram || {}, so = m.so || {}, pc = m.computador || {}, pl = m.placa || {}, bi = m.bios || {};
+    const gb1 = b => b ? (b / 1073741824).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' GB' : '';
+    const pentes = r.pentes || [], discos = m.discos || [], rede = m.rede || [];
+    const modeloPc = [pc.fabricante, pc.modelo].filter(Boolean).join(' ');
+    const bits = /64/.test(so.arq || '') ? '64 bits' : so.arq;
+    const principal = rede.find(n => n.principal && n.ativa) || rede.find(n => n.ativa && !n.virtual) || rede.find(n => n.ativa);
+    const totalDiscos = discos.reduce((s, d) => s + (d.tamanho || 0), 0);
+    const tile = (alvo, rot, val, sub) => `<button class="proc-stat sis-tile" onclick="irSecaoSis('${alvo}')"><span class="proc-stat-rot">${rot}</span><b>${esc(val || '—')}</b><small>${esc(sub || '')}</small></button>`;
+    const saude = d => ({ Ok: '<span class="sis-ok">saudável</span>', Predicted: '<span class="sis-ruim">falha prevista</span>' })[d.saude] || '';
+    el.innerHTML = `
+        <div class="card sis-card sis-larga sis-hero" style="--h:0">
+            <span class="sis-hero-ico">${svgTar(ICONES_SIS.servidor)}</span>
+            <div class="sis-hero-txt">
+                <span class="proc-stat-rot">Servidor</span>
+                <b class="sis-nome">${esc(m.nome)}</b>
+                <span class="mu">${esc([modeloPc, pc.tipo, pc.virtual ? 'máquina virtual' : ''].filter(Boolean).join(' · ')) || '&nbsp;'}</span>
+                <div class="sis-chips">${[[so.nome, so.versao].filter(Boolean).join(' '), bits, so.uefi ? 'UEFI' : '', m.node ? 'Node.js ' + m.node : ''].filter(Boolean).map(x => `<span>${esc(x)}</span>`).join('')}</div>
+            </div>
+            <div class="sis-hero-up">
+                <span class="proc-stat-rot">Ligado há</span>
+                <b>${duracao(m.ligadoHa)}</b>
+                <small class="mu">desde ${new Date(Date.now() - m.ligadoHa * 1000).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</small>
+                <button class="btn" onclick="atualizarMaquina(this)" title="Ler as peças de novo (a leitura fica guardada por 10 min)">↻ Atualizar</button>
+            </div>
+        </div>
+        <div class="sis-larga sis-tiles">
+            ${tile('sis-cpu', 'Processador', c.threads ? `${c.threads} threads` : c.nome, [c.nucleos && c.nucleos + ' núcleos', c.ghzMax ? 'até ' + ghz(c.ghzMax) : ghz(c.ghz)].filter(Boolean).join(' · '))}
+            ${tile('sis-ram', 'Memória', gb1(r.total), pentes[0] && pentes[0].tipo ? `${pentes[0].tipo}${pentes[0].mhz ? ' · ' + pentes[0].mhz + ' MHz' : ''}` : r.swap ? '+ ' + gb1(r.swap) + ' de ' + 'swap' : '')}
+            ${tile('sis-disco', 'Armazenamento', totalDiscos ? tamDisco(totalDiscos) : '', `${discos.length} disco${discos.length === 1 ? '' : 's'}`)}
+            ${tile('sis-rede', 'Rede', principal ? principal.ip : 'sem conexão', principal ? principal.nome : '')}
+        </div>
+        ${secaoSis('sis-pecas', 'Peças do servidor', 'Lidas do próprio hardware (a leitura fica guardada por 10 minutos).')}
+        ${cardSis('cpu', 'Processador', `<div class="sis-destaque">${esc(c.nome || '—')}</div>` + specsSis([
+            [c.nucleos, 'núcleos'], [c.threads, 'threads'], [(c.ghzMax || c.ghz) ? (c.ghzMax || c.ghz).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) : '', c.ghzMax ? 'GHz máximo' : 'GHz'], [c.cache && c.cache.l3 ? tamCache(c.cache.l3) : '', 'cache L3']
+        ]) + ficha([
+            ['Tipos de núcleo', c.desempenho && c.eficiencia ? `${c.desempenho} de desempenho + ${c.eficiencia} de eficiência` : ''],
+            ['Frequência', [ghz(c.ghz), c.ghzMax && c.ghzMax !== c.ghz ? 'até ' + ghz(c.ghzMax) : ''].filter(Boolean).join(' · ')],
+            ['Cache', [c.cache && c.cache.l2 && 'L2 ' + tamCache(c.cache.l2), c.cache && c.cache.l3 && 'L3 ' + tamCache(c.cache.l3)].filter(Boolean).join(' · ')],
+            ['Soquete', c.soquete], ['Virtualização', c.virtualizacao === null ? '' : c.virtualizacao ? 'ativada' : 'desativada']
+        ]), '', 'sis-cpu')}
+        ${cardSis('ram', 'Memória', `<div class="sis-destaque">${gb1(r.total)}${pentes[0] && pentes[0].tipo ? ' ' + esc(pentes[0].tipo) : ''}</div>` + specsSis([
+            [gb1(r.total), 'instalada'], [r.swap ? gb1(r.swap) : '', 'swap'],
+            [pentes.length || '', pentes.length === 1 ? 'pente' : 'pentes'], [r.slots, 'encaixes'], [pentes[0] && pentes[0].mhz ? pentes[0].mhz : '', 'MHz'], [r.maximo ? gb1(r.maximo) : '', 'máximo da placa']
+        ]) + tabelaSis(['Encaixe', 'Tamanho', 'Tipo', 'MHz', 'Fabricante', 'Modelo'], pentes.map(p => [p.local, gb1(p.tamanho), p.tipo, p.mhz || '', p.fabricante, p.modelo]))
+            + (pentes.length ? '' : '<div class="mu sis-nota">Os detalhes de cada pente só aparecem com o NervOS rodando como root.</div>'), ' sis-dupla', 'sis-ram')}
+        ${cardSis('gpu', 'Placa de vídeo', ((m.gpus || []).map(g => `<div class="sis-destaque">${esc(g.nome)}</div>` + ficha([['Fabricante', g.fabricante], ['Memória de vídeo', g.vram ? gb1(g.vram * 1048576) : ''], ['Driver', g.driver]])).join('') || '<div class="mu">Nenhuma encontrada.</div>')
+            + ((m.telas || []).length ? `<div class="sec">Telas</div>` + ficha(m.telas.map((t, i) => [t.nome || 'Tela ' + (i + 1), `${t.resolucao}${t.hz ? ' · ' + t.hz + ' Hz' : ''}${t.principal && m.telas.length > 1 ? ' · principal' : ''}`])) : ''))}
+        ${cardSis('placa', 'Placa-mãe', `<div class="sis-destaque">${esc([pl.fabricante, pl.modelo].filter(Boolean).join(' ') || '—')}</div>` + ficha([
+            ['Versão', pl.versao], ['BIOS', [bi.fabricante, bi.versao].filter(Boolean).join(' · ')], ['Data da BIOS', bi.data], ['Modo de boot', so.uefi === null || so.uefi === undefined ? '' : so.uefi ? 'UEFI' : 'Legado (BIOS)']
+        ]))}
+        ${cardSis('so', 'Sistema operacional', `<div class="sis-destaque">${esc(so.nome || '—')}</div>` + ficha([
+            ['Versão', so.versao], ['Build', so.build], ['Kernel', so.kernel], ['Arquitetura', bits], ['Node.js', m.node]
+        ]))}
+        ${cardSis('disco', 'Armazenamento', discos.length ? `<div class="sis-lista">${discos.map(d => `
+            <div class="sis-linha">
+                <span class="sis-linha-ico">${svgTar(ICONES_SIS.disco)}</span>
+                <div class="sis-linha-txt"><b title="${esc(d.nome)}">${esc(d.nome)}</b><span class="mu">${esc([d.tipo, d.interface].filter((x, i, a) => x && a.indexOf(x) === i).join(' · ') || 'disco')}</span></div>
+                ${saude(d)}<b class="sis-linha-val">${tamDisco(d.tamanho)}</b>
+            </div>`).join('')}</div>` : '<div class="mu">Nenhum disco informado.</div>', ' sis-dupla', 'sis-disco')}
+        ${cardSis('rede', 'Rede', rede.length ? `<div class="sis-lista">${rede.map(n => `
+            <div class="sis-linha${n.ativa ? '' : ' off'}">
+                <span class="sis-bola${n.ativa ? ' on' : ''}" title="${n.ativa ? 'conectada' : 'desconectada'}"></span>
+                <div class="sis-linha-txt"><b>${esc(n.nome)}${n.principal ? ' <span class="tag">principal</span>' : ''}${n.virtual ? ' <span class="tag">virtual</span>' : ''}</b><span class="mu">${n.ativa ? 'conectada' : 'desconectada'}${n.mbps ? ' · ' + (n.mbps >= 1000 ? n.mbps / 1000 + ' Gbps' : n.mbps + ' Mbps') : ''}</span></div>
+                <code class="sis-ip">${esc(n.ip || '—')}</code>
+            </div>`).join('')}</div>` : '<div class="mu">Nenhuma placa de rede ativa.</div>', ' sis-dupla', 'sis-rede')}`;
+}
+async function atualizarMaquina(b) {
+    b.disabled = true; b.textContent = 'Lendo…';
+    try { desenharMaquina(await api('/api/sistema/maquina?atualizar=1')); } catch (e) { if (e) alert(e.message); b.disabled = false; b.textContent = '↻ Atualizar'; }
+}
+// as acoes da aba (porta, inicializacao) mostram o erro na propria pagina
+const erroSis = e => { if (!e) return; const el = $('#sis-erro'); if (el) { el.textContent = e.message; el.scrollIntoView({ block: 'nearest' }); } else alert(e.message); };
+
+// escolha da interface (fica em Minha conta: todos veem; vale so para este navegador)
+function opcoesInterface() {
+    const ops = [['nova', 'Nerv', 'Visual de central de comando, com telemetria ao lado. É a padrão.'], ['classica', 'Clássica', 'A interface anterior, mais simples.']];
+    return `<div class="sis-interface">
+            <span class="proc-stat-rot">Interface</span>
+            <div class="sis-interface-ops" role="group" aria-label="Interface">${ops.map(([k, n, d]) => k === INTERFACE_ATUAL
+                ? `<button class="atual" aria-pressed="true" title="Você está usando esta interface"><b>${n}<small>em uso</small></b><span>${d}</span></button>`
+                : `<button aria-pressed="false" onclick="trocarInterface('${k}')" title="Mudar para a interface ${n.toLowerCase()}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>
+            <span class="mu">A escolha fica guardada só neste navegador; os outros computadores e celulares lembram a deles.</span>
+            ${opcoesTema()}
         </div>`;
-    if (!pode('sistema.gerenciar')) return modalConfirmar('Sistema', conta, null, null, 'modal-sm');
-    let s;
-    try { [s] = await Promise.all([api('/api/sistema'), statusDocker(true)]); } catch (e) { if (e) alert(e.message); return; }
+}
+// tema de cores da Nerv (so aparece nela: o nova.js e quem aplica)
+function opcoesTema() {
+    if (INTERFACE_ATUAL !== 'nova' || !window.NV || !NV.temas) return '';
+    const atual = NV.temaAtual();
+    return `<span class="proc-stat-rot">Tema da Nerv</span>
+            <div class="sis-interface-ops sis-temas" role="group" aria-label="Tema da Nerv">${Object.entries(NV.temas).map(([k, t]) =>
+                `<button data-tema="${k}" class="${k === atual ? 'atual' : ''}" aria-pressed="${k === atual}" onclick="escolherTema('${k}')"><b><i class="sis-tema-cor"></i>${esc(t.nome)}<small>em uso</small></b><span>${esc(t.desc)}</span></button>`).join('')}</div>`;
+}
+function escolherTema(k) {
+    k = NV.tema(k);
+    document.querySelectorAll('.sis-temas button').forEach(b => { const on = b.dataset.tema === k; b.classList.toggle('atual', on); b.setAttribute('aria-pressed', String(on)); });
+}
+
+async function abaSistema() {
+    const conta = cardSis('conta', 'Minha conta', `
+        <div class="sis-conta">
+            <span class="usr-av" style="--h:${matizNome(ME.usuario)}">${inicialNome(ME.usuario)}</span>
+            <div class="usr-nome"><b>${esc(ME.usuario)}</b><span class="usr-perfil${ME.perfil && ME.perfil.id === 'admin' ? ' admin' : ''}" style="--h:${matizNome(ME.perfil ? ME.perfil.id : '')}">${esc(ME.perfil ? ME.perfil.nome : 'sem perfil')}</span></div>
+        </div>
+        <div class="acoes"><button class="btn" onclick="minhaSenha()">🔑 Trocar minha senha</button><button class="btn" onclick="modalSessoes()">Aparelhos conectados</button></div>
+        ${opcoesInterface()}`, '', 'sis-conta');
+    const verMaquina = pode('monitor.ver'), gerencia = pode('sistema.gerenciar');
+    // atalhos para as secoes: so quando a pagina tem mais de uma
+    const nav = [verMaquina && ['sis-maquina', 'Visão geral'], verMaquina && ['sis-pecas', 'Peças'], gerencia && ['sis-sec-nervos', 'NervOS'], ['sis-conta', 'Minha conta']].filter(Boolean);
+    $('#m').innerHTML = `<div class="sis-grid">
+        ${nav.length > 1 ? `<div class="sis-nav" role="navigation" aria-label="Seções da aba Sistema">${nav.map(([id, n]) => `<button onclick="irSecaoSis('${id}')">${n}</button>`).join('')}</div>` : ''}
+        ${verMaquina ? '<div id="sis-maquina" class="sis-sub"></div>' : ''}<div id="sis-nervos" class="sis-sub">${conta}</div></div>`;
+    if (verMaquina) { desenharMaquina(null); api('/api/sistema/maquina').then(m => { if (aba === 'sistema') desenharMaquina(m); }, e => { const el = $('#sis-maquina'); if (e && el) el.innerHTML = cardSis('servidor', 'Esta máquina', `<div class="mu">${esc(e.message)}</div>`, ' sis-larga'); }); }
+    if (!gerencia) return;
+    const [s] = await Promise.all([api('/api/sistema'), statusDocker(true)]);
+    if (aba !== 'sistema') return;
     const dk = !DOCKER ? '<span class="mu">não foi possível verificar</span>'
         : DOCKER.rodando ? `<span class="status-pill" style="margin:0;">rodando</span> <span class="mu">${esc(DOCKER.versao || '')}</span>`
         : DOCKER.abrindo ? '<span class="mu">abrindo…</span>'
@@ -1987,51 +2814,52 @@ async function modalSistema() {
         : `<span class="status-pill offline" style="margin:0;">${DOCKER.semPermissao ? 'sem permissão' : 'parado'}</span>${DOCKER.podeAbrir ? ' <button class="btn" style="margin:0 0 0 8px;" onclick="abrirDocker(this)">Abrir</button>' : ''}`;
     const MODOS = { 'iniciar.sh': 'iniciar.sh (reabre sozinho)', pm2: 'pm2 (reabre sozinho)', direto: 'node direto (reabre em segundo plano)' };
     const sim = v => v === null ? '<span class="mu">não foi possível verificar</span>' : v ? '<span class="status-pill" style="margin:0;">sim</span>' : '<span class="status-pill offline" style="margin:0;">não</span>';
-    const lista = l => l.length ? l.map(x => `<span class="tag" style="${x.ligado ? 'border-color:var(--ok);color:var(--ok)' : ''}">${esc(x.nome)}: ${x.ligado ? 'liga' : 'fica desligado'}</span>`).join(' ') : '<span class="mu">nenhum</span>';
-    modalConfirmar('Sistema', conta + `
-        <div class="sec">Servidor</div>
-        <div class="form-grid">
-            <span class="mu">Máquina</span><span>${esc(s.maquina)}</span>
-            <span class="mu">Aberto em</span><span>${new Date(s.iniciadoEm).toLocaleString('pt-BR')}</span>
+    const lista = l => l.length ? `<div class="sis-estados">${l.map(x => `<span class="sis-estado${x.ligado ? ' on' : ''}" title="${x.ligado ? 'Liga quando o servidor ligar' : 'Fica desligado'}"><i></i>${esc(x.nome)}</span>`).join('')}</div>` : '<span class="mu">nenhum</span>';
+    const aberto = Math.max(0, (Date.now() - new Date(s.iniciadoEm)) / 1000);
+    // inicializacao do NervOS: chave liga/desliga (null = nao deu para verificar)
+    const chaveIni = !s.linux ? '<span class="mu">só no Linux</span>'
+        : s.iniciaComWindows === null ? sim(null)
+        : `<label class="chave" title="${s.iniciaComWindows ? 'Desativar' : 'Ativar'}"><input type="checkbox" ${s.iniciaComWindows ? 'checked' : ''} onchange="this.disabled=true;alternarInicializacao(this.checked)" aria-label="NervOS abre com o sistema (Linux)"><i></i></label>`;
+    $('#sis-nervos').innerHTML = secaoSis('sis-sec-nervos', 'NervOS', 'O painel em si: reiniciar, porta, o que abre sozinho e backup.')
+        + cardSis('nervos', 'NervOS', `
+        <div class="sis-vivo"><span class="pulso"></span><b>Rodando</b><span class="mu">desde ${new Date(s.iniciadoEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</span></div>
+        ${specsSis([[s.porta, 'porta'], [duracao(aberto), 'no ar'], [s.maquina, 'máquina']])}
+        <div class="sis-pares sis-pares-linha">
             <span class="mu">Rodando via</span><span>${esc(MODOS[s.modo] || s.modo)}</span>
             <span class="mu">Docker</span><span>${dk}</span>
         </div>
-        <p class="mu">Reiniciar recarrega o código do NervOS sem deslogar ninguém. Os apps do sistema (aba Projetos) reiniciam junto; os containers Docker não são afetados.</p>
-        <div class="sec">Porta do painel <span class="mu">atual: ${s.porta} (${esc(s.portaOrigem)})</span></div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <input id="sis-porta" data-livre type="number" min="1" max="65535" value="${s.porta}" style="width:120px;margin:0;" onkeydown="if(event.key==='Enter')mudarPorta()">
-            <button class="btn" style="margin:0;" onclick="mudarPorta()">Mudar porta</button>
-            ${s.porta !== s.portaPadrao ? `<button class="btn" style="margin:0;" onclick="mudarPorta(true)">Voltar para ${s.portaPadrao}</button>` : ''}
+        <div class="acoes">
+            <button class="btn p" onclick="this.disabled=true;reiniciarNervos().catch(e=>{this.disabled=false;erroSis(e);})">↻ Reiniciar NervOS</button>
+            <button class="btn d" ${s.modo === 'pm2' ? 'disabled title="Rodando pelo pm2: use &quot;pm2 stop&quot; no servidor"' : `onclick="confirmarPararNervos(${!!s.iniciaComWindows})"`}>⏻ Parar NervOS</button>
         </div>
-        <div class="mu">O NervOS reinicia na porta nova e esta página vai junto. Atualize favoritos e atalhos para o novo endereço.</div>
-        <div class="sec">Quando o servidor ligar</div>
-        <div class="form-grid">
-            <span class="mu">NervOS abre com o sistema (Linux)</span>
-            <span>${s.linux ? `${sim(s.iniciaComWindows)} <button class="btn" style="margin:0 0 0 8px;" onclick="alternarInicializacao(${!s.iniciaComWindows})">${s.iniciaComWindows ? 'Desativar' : 'Ativar'}</button>` : '<span class="mu">só no Linux</span>'}</span>
-            <span class="mu">Docker abre com o sistema</span>
-            <span>${sim(s.dockerIniciaSozinho)}${s.dockerIniciaSozinho === false ? ' <span class="mu">configure seu serviço docker</span>' : ''}</span>
+        <p class="mu sis-nota">Reiniciar recarrega o código do NervOS sem deslogar ninguém. Os apps do sistema (aba Projetos) reiniciam junto; os containers Docker não são afetados.</p>
+        <div class="sis-porta">
+            <div><b>Porta do painel</b><span class="mu">atual: ${s.porta} (${esc(s.portaOrigem)})</span></div>
+            <div class="sis-porta-campo">
+                <input id="sis-porta" type="number" min="1" max="65535" value="${s.porta}" onkeydown="if(event.key==='Enter')mudarPorta()" aria-label="Porta nova">
+                <button class="btn" onclick="mudarPorta()">Mudar porta</button>
+                ${s.porta !== s.portaPadrao ? `<button class="btn" onclick="mudarPorta(true)">Voltar para ${s.portaPadrao}</button>` : ''}
+            </div>
+            <span class="mu">O NervOS reinicia na porta nova e esta página vai junto. Atualize favoritos e atalhos para o novo endereço.</span>
         </div>
-        <div class="sec">Estado lembrado <span class="mu">o que você deixou ligado volta ligado; o que deixou desligado continua desligado</span></div>
-        <div class="mu" style="margin-bottom:4px;">Apps do sistema</div><div>${lista(s.apps)}</div>
-        <div class="mu" style="margin:8px 0 4px;">Containers (alterados pelo NervOS)</div><div>${lista(s.containers)}</div>
-        ${ME.perfil && ME.perfil.id === 'admin' ? `
-        <div class="sec">Configuração do NervOS <span class="mu">usuários, perfis, projetos, bibliotecas, tarefas e ajustes num arquivo só</span></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn" style="margin:0;" onclick="baixarConfiguracao()">⬇ Baixar backup da configuração</button>
-            <label class="btn" style="margin:0;">⬆ Restaurar de um arquivo…<input type="file" accept=".json,application/json" hidden onchange="restaurarConfiguracao(this)"></label>
-        </div>
-        <div class="mu">Use para migrar de máquina ou depois de formatar. O arquivo tem os hashes das senhas: guarde em lugar seguro. Não leva as sessões, os gráficos nem o registro de atividades.</div>` : ''}`,
-        'Reiniciar NervOS', reiniciarNervos, 'modal-md');
-    // Parar NervOS fica no rodape, entre Cancelar e Reiniciar (tem confirmacao propria)
-    const parar = document.createElement('button');
-    parar.className = 'btn d';
-    parar.style.margin = '0';
-    parar.textContent = 'Parar NervOS';
-    if (s.modo === 'pm2') { parar.disabled = true; parar.title = 'Rodando pelo pm2: use "pm2 stop" no servidor'; }
-    else parar.onclick = () => confirmarPararNervos(!!s.iniciaComWindows);
-    const ok = $('#cf-ok');
-    if (ok) ok.before(parar);
+        <div id="sis-erro" role="alert"></div>`, ' sis-dupla')
+        + cardSis('energia', 'Quando o servidor ligar', `
+            <div class="sis-opcao"><div><b>NervOS abre com o sistema (Linux)</b><span class="mu">Abre o painel sozinho depois de reiniciar o servidor.</span></div>${chaveIni}</div>
+            <div class="sis-opcao"><div><b>Docker abre com o sistema</b><span class="mu">Sem ele os containers não voltam.</span>${s.dockerIniciaSozinho === false ? `<span> <span class="mu">configure seu serviço docker</span></span>` : ''}</div>${sim(s.dockerIniciaSozinho)}</div>`)
+        + cardSis('estado', 'Estado lembrado', `<div class="mu sis-nota">O que você deixou ligado volta ligado; o que deixou desligado continua desligado.</div>
+            <div class="sis-rot">Apps do sistema</div>${lista(s.apps)}
+            <div class="sis-rot">Containers (alterados pelo NervOS)</div>${lista(s.containers)}`)
+        + (ME.perfil && ME.perfil.id === 'admin' ? cardSis('backup', 'Configuração do NervOS', `
+            <div class="mu sis-nota">Usuários, perfis, projetos, bibliotecas, tarefas e ajustes num arquivo só. Use para migrar de máquina ou depois de formatar.</div>
+            <div class="sis-backup">
+                <button class="btn" onclick="baixarConfiguracao()"><b>⬇ Baixar backup</b><span class="mu">um arquivo .json com a configuração</span></button>
+                <label class="btn" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input').click()}"><b>⬆ Restaurar</b><span class="mu">de um arquivo de backup…</span><input type="file" accept=".json,application/json" hidden onchange="restaurarConfiguracao(this)"></label>
+            </div>
+            <div class="mu sis-nota">O arquivo tem os hashes das senhas: guarde em lugar seguro. Não leva as sessões, os gráficos nem o registro de atividades.</div>`) : '')
+        + conta;
 }
+// chamado depois de mudar algo (ex.: abrir o Docker): redesenha a aba se ela estiver aberta
+function irSistema() { fecharConfirmar(); if (aba === 'sistema') render(); else ir('sistema'); }
 
 // ---- backup / restauracao da configuracao (so o perfil Administrador) ----
 function baixarConfiguracao() {
@@ -2093,10 +2921,6 @@ async function modalSessoes(usuario) {
             alert(`${r.encerradas} aparelho${r.encerradas === 1 ? '' : 's'} desconectado${r.encerradas === 1 ? '' : 's'}.`);
             if (!meu && aba === 'usuarios') render();
         }, 'modal-md');
-    if (meu) {   // aberta pela tela Sistema: Cancelar/Fechar volta para ela
-        const voltar = document.querySelector('#confirm-modal .modal-f .btn:not(.p)');
-        if (voltar) { voltar.textContent = 'Voltar'; voltar.onclick = () => modalSistema(); }
-    }
 }
 async function encerrarSessao(usuario, id) {
     const meu = !usuario || usuario === ME.usuario;
@@ -2108,8 +2932,8 @@ async function encerrarSessao(usuario, id) {
 }
 
 async function alternarInicializacao(ligar) {
-    try { await api('/api/sistema/inicializacao', { method: 'POST', body: JSON.stringify({ ligar }) }); modalSistema(); }
-    catch (e) { if (e && $('#cf-erro')) $('#cf-erro').textContent = e.message; }
+    try { await api('/api/sistema/inicializacao', { method: 'POST', body: JSON.stringify({ ligar }) }); irSistema(); }
+    catch (e) { erroSis(e); }
 }
 
 // pede o reinicio e espera o NervOS voltar para recarregar a pagina
@@ -2136,7 +2960,7 @@ function confirmarPararNervos(comWindows) {
     const ok = $('#cf-ok');
     if (ok) { ok.classList.remove('p'); ok.classList.add('d'); }
     const voltar = document.querySelector('#confirm-modal .modal-f .btn:not(.d)');
-    if (voltar) { voltar.textContent = 'Voltar'; voltar.onclick = () => modalSistema(); voltar.focus(); }   // foco no Voltar: Enter nao para sem querer
+    if (voltar) voltar.focus();   // foco no Cancelar: Enter nao para sem querer
 }
 
 function nervosParado() {
@@ -2149,7 +2973,7 @@ function nervosParado() {
 }
 
 async function mudarPorta(padrao) {
-    const erro = $('#cf-erro');
+    const erro = { set textContent(v) { erroSis(new Error(v)); } };
     try {
         const porta = padrao ? null : Number($('#sis-porta').value);
         if (!padrao && (!Number.isInteger(porta) || porta < 1 || porta > 65535)) throw new Error('Informe uma porta de 1 a 65535');
@@ -2177,7 +3001,7 @@ function esperarNervos(titulo, antes, porta) {
         }).catch(() => false);
     const inicio = Date.now();
     const tentar = async () => {
-        if (await noAr()) return porta ? location.assign(`${base}/painel#t=${encodeURIComponent(T)}`) : location.reload();
+        if (await noAr()) return porta ? location.assign(`${base}${INTERFACES[INTERFACE_ATUAL]}#t=${encodeURIComponent(T)}`) : location.reload();
         if (Date.now() - inicio > 90000) {
             $('#rn-msg').innerHTML = porta
                 ? `O NervOS não respondeu na porta ${porta} em 90 s. Tente abrir <a class="link" href="${base}/">${esc(base)}</a> ou veja a janela dele no servidor.`
@@ -2401,7 +3225,10 @@ function baixar(f) {
 // ---- gerenciador: selecao, ordenacao, recortar/copiar/colar, mover para, arrastar para uma pasta ----
 let AR_RAIZ = '', AR_ITENS = [], AR_VIS = [], AR_ULTIMO = null;
 const AR_SEL = new Set();                              // caminhos marcados na pasta aberta
-const AR_VISTA = { q: '', ord: 'nome', inv: false };   // filtro e ordenacao da lista
+const AR_VISTA = { q: '', ord: 'nome', inv: false, modo: 'lista' };   // filtro, ordenacao e exibicao (lista ou icones)
+try { if (localStorage.arqModo === 'grade') AR_VISTA.modo = 'grade'; } catch { }
+let AR_LOCAIS = null;                                   // discos e pastas liberadas (painel "Este servidor")
+const AR_HIST = { voltar: [], avancar: [], andando: false };   // historico de pastas (botoes voltar/avancar)
 let AREA = null;                                       // "area de transferencia": { modo: 'mover' | 'copiar', itens, de }
 const nomeArq = f => f.split(/[\\/]/).filter(Boolean).pop() || f;
 const paiArq = f => f.slice(0, f.length - nomeArq(f).length);
@@ -2422,29 +3249,100 @@ function trilhaArq(caminho, raiz, fn, alvo) {
         + partes.map((x, i) => i === partes.length - 1 ? `<span class="atual"${solta(x.p)}>${esc(x.nome)}</span>` : `<a onclick="${fn}(${q(x.p)})"${solta(x.p)}>${esc(x.nome)}</a><span class="sep">›</span>`).join('');
 }
 
-function ordenarArq(k) {
-    AR_VISTA.inv = AR_VISTA.ord === k ? !AR_VISTA.inv : k !== 'nome';   // tamanho e data: maiores/mais novos primeiro
+// mesma coluna inverte a ordem; outra (ou escolhida na lista) comeca na ordem natural
+function ordenarArq(k, nova) {
+    AR_VISTA.inv = AR_VISTA.ord === k && !nova ? !AR_VISTA.inv : k === 'tam' || k === 'mod';   // tamanho e data: maiores/mais novos primeiro
     AR_VISTA.ord = k;
     V.arquivos(AR);
 }
+function modoArq(m) { AR_VISTA.modo = m; try { localStorage.arqModo = m; } catch { } V.arquivos(AR); }
+function arqHistorico(d) {
+    const de = d < 0 ? AR_HIST.voltar : AR_HIST.avancar, para = d < 0 ? AR_HIST.avancar : AR_HIST.voltar;
+    if (!de.length) return;
+    const alvo = de.pop(); para.push(AR); AR_HIST.andando = true;
+    V.arquivos(alvo).catch(e => { AR_HIST.andando = false; if (e) alert(e.message); });
+}
 
-const iconeArq = i => i.pasta ? '📁' : EXT_IMAGEM.test(i.nome) ? '🖼️' : EXT_TEXTO.test(i.nome) ? '📃' : '📄';
+// barra de endereco: clicar num espaco vazio (ou Ctrl+L) deixa digitar/colar um caminho
+const trilhaEndereco = () => `<div class="trilha" role="navigation" aria-label="Caminho">${trilhaArq(AR, AR_RAIZ, 'V.arquivos', true)}</div>`;
+function editarEndereco() {
+    const e = $('#arq .arq-endereco'); if (!e || e.querySelector('input')) return;
+    e.innerHTML = `<input class="arq-end-input" value="${esc(AR)}" spellcheck="false" autocomplete="off" placeholder="Digite o caminho de uma pasta" aria-label="Caminho da pasta" onkeydown="if (event.key === 'Enter') irEndereco(this); else if (event.key === 'Escape') this.blur()" onblur="if (!this.dataset.indo) restaurarEndereco()">`;
+    const i = e.querySelector('input'); i.focus(); i.select();
+}
+async function irEndereco(inp) {
+    inp.dataset.indo = 1;
+    try { await V.arquivos(inp.value.trim()); } catch (e) { if (e) alert(e.message); restaurarEndereco(); }
+}
+function restaurarEndereco() { const e = $('#arq .arq-endereco'); if (!e) return; e.innerHTML = trilhaEndereco(); const t = e.querySelector('.trilha'); t.scrollLeft = t.scrollWidth; }
+
+// tipo de arquivo pela extensao: nome mostrado na coluna Tipo e cor do icone
+const TIPOS_ARQ = [
+    [/^(png|jpe?g|gif|webp|bmp|ico|svg|heic|avif|tiff?)$/, 'Imagem', '#38b6ff'],
+    [/^(mp4|mkv|avi|mov|wmv|webm|m4v|flv)$/, 'Vídeo', '#b46bff'],
+    [/^(mp3|wav|flac|ogg|m4a|aac|wma|opus)$/, 'Áudio', '#ff5fa2'],
+    [/^(zip|rar|7z|tar|gz|tgz|bz2|xz|iso|cab)$/, 'Compactado', '#ffb000'],
+    [/^pdf$/, 'Documento', '#ff3b30'],
+    [/^(docx?|odt|rtf)$/, 'Documento', '#4c8dff'],
+    [/^(xlsx?|ods|csv)$/, 'Planilha', '#2fbf71'],
+    [/^(pptx?|odp)$/, 'Apresentação', '#ff7a1a'],
+    [/^(exe|msi|appimage|deb|rpm|apk|dll|sys)$/, 'Programa', '#ff5043'],
+    [/^(bat|cmd|ps1|sh|vbs)$/, 'Script', '#e8e04a'],
+    [/^(js|mjs|cjs|ts|jsx|tsx|py|java|c|cpp|h|cs|go|rs|php|rb|html?|css|scss|json|xml|ya?ml|toml|sql|ini|cfg|conf|env|properties)$/, 'Código', '#29d3c2'],
+    [/^(txt|md|log|out|err|nfo)$/, 'Texto', '#cfc6bb'],
+];
+const extArq = n => { const m = /\.([a-z0-9]{1,8})$/i.exec(n); return m ? m[1].toLowerCase() : ''; };
+const infoTipo = i => { const e = extArq(i.nome), t = e && TIPOS_ARQ.find(x => x[0].test(e)); return { ext: e, nome: t ? t[1] : 'Arquivo', cor: t ? t[2] : '#8d8a86' }; };
+const tipoArq = i => { if (i.pasta) return 'Pasta'; const t = infoTipo(i); return t.ext ? `${t.nome} ${t.ext.toUpperCase()}` : t.nome; };
+
+// icones desenhados (SVG): pasta, disco e folha com a cor e a extensao do tipo
+const SVG_PASTA = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 9.5A2.5 2.5 0 0 1 5.5 7H12l3 3h11.5A2.5 2.5 0 0 1 29 12.5V13H3z" fill="#c86f00"/><path d="M3 12.5h26v12a2.5 2.5 0 0 1-2.5 2.5h-21A2.5 2.5 0 0 1 3 24.5z" fill="#ffa51f"/><path d="M3 12.5h26v2H3z" fill="#ffd27a" opacity=".45"/></svg>';
+const SVG_DISCO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="9" width="26" height="14" rx="3" fill="#24272d" stroke="#5b5f66"/><rect x="6" y="18" width="13" height="2" rx="1" fill="#ff9a00"/><circle cx="24.5" cy="19" r="1.6" fill="#35e08a"/></svg>';
+const svgArquivo = i => {
+    const t = infoTipo(i), r = esc(t.ext.slice(0, 4).toUpperCase()), w = Math.max(12, r.length * 4.4 + 4);
+    return `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M8.5 3H19l7 7v17.5a1.5 1.5 0 0 1-1.5 1.5h-16A1.5 1.5 0 0 1 7 27.5v-23A1.5 1.5 0 0 1 8.5 3z" fill="#1d2025" stroke="${t.cor}" stroke-opacity=".75"/><path d="M19 3v5.5a1.5 1.5 0 0 0 1.5 1.5H26" fill="${t.cor}" fill-opacity=".35" stroke="${t.cor}" stroke-opacity=".75"/>${r
+        ? `<rect x="4" y="16" width="${w}" height="8.5" rx="1.5" fill="${t.cor}"/><text x="${4 + w / 2}" y="22.6" text-anchor="middle" font-size="6.2" font-weight="700" font-family="Segoe UI, system-ui, sans-serif" fill="#0a0a0b">${r}</text>`
+        : `<path d="M11 15h10M11 19h10M11 23h6" stroke="${t.cor}" stroke-opacity=".6" stroke-width="1.4"/>`}</svg>`;
+};
+// nos icones grandes, imagens de ate 8 MB mostram a propria imagem (se nao carregar, fica o icone)
+const iconeArq = (i, grande) => i.pasta ? SVG_PASTA : grande && EXT_IMAGEM.test(i.nome) && i.tam < 8 * 1048576
+    ? `<span class="arq-thumb">${svgArquivo(i)}<img loading="lazy" alt="" draggable="false" src="/api/arquivos/ver?token=${encodeURIComponent(T)}&amp;p=${encodeURIComponent(i.caminho)}" onload="this.parentNode.classList.add('ok')" onerror="this.remove()"></span>`
+    : svgArquivo(i);
+
+// painel "Este servidor": discos e pastas liberadas, com o espaco livre; a pasta aberta fica marcada
+const localAtivo = () => (AR_LOCAIS || []).map(i => i.caminho).filter(c => AR && dentroArq(AR, c)).sort((a, b) => b.length - a.length)[0] || '';
+const usoLocal = i => { const d = i.disco, pct = d && d.total ? d.usado / d.total * 100 : null; return { d, pct, cheio: pct >= 90 }; };
+const ladoArq = () => {
+    const ativo = localAtivo();
+    return '<div class="arq-lado-tit">Este servidor</div>' + ((AR_LOCAIS || []).map(i => {
+        const { d, pct, cheio } = usoLocal(i);
+        return `<a class="arq-local${i.caminho === ativo ? ' on' : ''}${cheio ? ' cheio' : ''}" onclick="V.arquivos(${q(i.caminho)})" title="${esc(i.caminho)}${d && d.rotulo ? ` (${esc(d.rotulo)})` : ''}"><span class="arq-local-ico">${d ? SVG_DISCO : SVG_PASTA}</span><span class="arq-local-txt"><b>${esc(i.nome)}</b>${pct !== null ? `<span class="arq-uso"><i style="width:${pct.toFixed(0)}%"></i></span><small>${gb(d.total - d.usado)} livres</small>` : `<small>${d ? 'disco' : 'pasta liberada'}</small>`}</span></a>`;
+    }).join('') || '<div class="mu arq-lado-vazio">Nada liberado para o seu perfil</div>')
+        + (pode('arquivos.apagar') ? '<div class="arq-lado-tit">Outros</div><a class="arq-local" onclick="modalLixeira()"><span class="arq-local-ico arq-lixo" aria-hidden="true">🗑</span><span class="arq-local-txt"><b>Lixeira</b><small>itens apagados</small></span></a>' : '');
+};
+const livreArq = () => { const l = (AR_LOCAIS || []).find(i => i.caminho === localAtivo()), d = l && l.disco; return d && d.total ? `${gb(d.total - d.usado)} livres de ${gb(d.total)}` : ''; };
+// raiz: cartoes grandes dos discos e pastas
+const raizArq = itens => itens.length ? `<div class="arq-sec">Discos e pastas <span>${itens.length}</span></div><div class="arq-drives">${itens.map(i => {
+    const { d, pct, cheio } = usoLocal(i);
+    return `<a class="arq-drive${cheio ? ' cheio' : ''}" onclick="V.arquivos(${q(i.caminho)})" title="Abrir ${esc(i.caminho)}"><span class="arq-drive-ico">${d ? SVG_DISCO : SVG_PASTA}</span><span class="arq-drive-txt"><b>${esc(i.nome)}${d && d.rotulo ? ` <span class="mu">${esc(d.rotulo)}</span>` : ''}</b>${pct !== null ? `<span class="arq-uso"><i style="width:${pct.toFixed(0)}%"></i></span><small>${gb(d.total - d.usado)} livres de ${gb(d.total)} · ${pct.toFixed(0)}% usado</small>` : `<small>${d ? 'Disco' : 'Pasta liberada para o seu perfil'}</small>`}</span></a>`;
+}).join('')}</div>` : '<div class="arq-vazio mu">Nenhum disco ou pasta liberado para o seu perfil. Peça a um administrador.</div>';
 const dataArq = t => t ? new Date(t).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '';
 
 function desenharArquivos() {
     const el = $('#arq-lista'); if (!el) return;
     const ed = pode('arquivos.editar'), ap = pode('arquivos.apagar');
     const termo = AR_VISTA.q.trim().toLowerCase(), { ord, inv } = AR_VISTA;
-    const cmp = { nome: (a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true }), tam: (a, b) => a.tam - b.tam, mod: (a, b) => a.mod - b.mod }[ord];
+    const cmp = { nome: (a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true }), tipo: (a, b) => tipoArq(a).localeCompare(tipoArq(b), 'pt-BR'), tam: (a, b) => a.tam - b.tam, mod: (a, b) => a.mod - b.mod }[ord];
     AR_VIS = AR_ITENS.filter(i => !termo || i.nome.toLowerCase().includes(termo))
         .sort((a, b) => b.pasta - a.pasta || (inv ? -1 : 1) * cmp(a, b) || a.nome.localeCompare(b.nome));   // pastas sempre primeiro
-    const cortados = AREA && AREA.modo === 'mover' ? new Set(AREA.itens) : null;
+    const cortados = AREA && AREA.modo === 'mover' ? new Set(AREA.itens) : null, grade = AR_VISTA.modo === 'grade';
     el.innerHTML = AR_VIS.map((i, n) => {
         const pasta = i.pasta ? ` ondragover="sobrePastaArq(event, ${q(i.caminho)})" ondragleave="this.classList.remove('alvo')" ondrop="soltarArq(event, ${q(i.caminho)})"` : '';
         const marcado = AR_SEL.has(i.caminho);
         return `<div class="row arq-item${marcado ? ' sel' : ''}${cortados && cortados.has(i.caminho) ? ' cortado' : ''}" onclick="cliqueArq(event, ${n})" oncontextmenu="menuArq(event, ${n})"${ed ? ` draggable="true" ondragstart="arrastarArq(event, ${n})"` : ''}${pasta}>
             <input type="checkbox" class="arq-check" ${marcado ? 'checked' : ''} onclick="event.stopPropagation();marcarArq(event, ${n})" aria-label="Selecionar ${esc(i.nome)}">
-            <span class="arq-nome" title="${esc(i.nome)}"><span class="arq-ico">${iconeArq(i)}</span>${esc(i.nome)}</span>
+            <span class="arq-nome" title="${esc(i.nome)}"><span class="arq-ico">${iconeArq(i, grade)}</span><span class="arq-nome-txt">${esc(i.nome)}</span></span>
+            <span class="mu arq-tipo">${esc(tipoArq(i))}</span>
             <span class="mu arq-tam">${i.pasta ? '' : tamanho(i.tam)}</span>
             <span class="mu arq-data">${dataArq(i.mod)}</span>
             <button class="arq-mais" title="Opções" aria-label="Opções de ${esc(i.nome)}" onclick="event.stopPropagation();menuArq(event, ${n})">⋯</button>
@@ -2576,7 +3474,10 @@ document.addEventListener('keydown', e => {
     else if (e.key === 'F2' && ed && AR_SEL.size === 1) renomear([...AR_SEL][0]);
     else if (e.key === 'Escape' && AR_SEL.size) selecionarTudoArq(false);
     else if (e.key === 'Enter' && AR_SEL.size === 1) { const n = AR_VIS.findIndex(i => AR_SEL.has(i.caminho)); if (n >= 0) abrirItemArq(n); }
-    else if (e.key === 'Backspace' && !ctrl) { const voltar = $('#arq .arq-normal .arq-ic'); if (voltar) voltar.click(); }
+    else if (e.key === 'Backspace' && !ctrl) { const acima = $('#arq-acima'); if (acima && !acima.disabled) acima.click(); }
+    else if (ctrl && k === 'l') editarEndereco();
+    else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) arqHistorico(e.key === 'ArrowLeft' ? -1 : 1);
+    else if (e.key === 'F5' && !ctrl) V.arquivos(AR);
     else return;
     e.preventDefault();
 });
@@ -2884,32 +3785,47 @@ const fmtHora = (t, comDia) => {
     return comDia ? `${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} ${h}` : h;
 };
 const topoBonito = v => { if (!(v > 0)) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; };
+// rede: velocidade em bits por segundo (como o Gerenciador de Tarefas e os planos de internet); quantidade em bytes
+const fmtBits = v => v >= 1e9 ? `${(v / 1e9).toFixed(1)} Gbps` : v >= 1e6 ? `${(v / 1e6).toFixed(v >= 1e8 ? 0 : 1)} Mbps` : v >= 1e3 ? `${Math.round(v / 1e3)} kbps` : `${Math.round(v)} bps`;
+const fmtBytes = b => b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b >= 1024 ? `${Math.round(b / 1024)} KB` : `${Math.round(b || 0)} B`;
+const fmtMB = v => v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${Math.round(v)} MB`;
+const AVISO_GRAF = '<div class="mu">Coletando dados… o gráfico aparece depois de alguns minutos com o NervOS ligado.</div>';
+ICONES_SIS.apps = '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>';
+COR_SIS.apps = 15;
 
 // grafico de linhas: series = [{ nome, valores: [v|null por ponto] }], tempos = [t...]
-function graficoLinhas(el, { series, tempos, max, fmt, passoMs, comDia }) {
+// area: preenche embaixo da linha (bom com 1 ou 2 series); minTopo: escala minima (rede parada nao vira "1 bps")
+let G_UID = 0;
+function graficoLinhas(el, { series, tempos, max, fmt, passoMs, comDia, area, minTopo }) {
     if (!el) return;
-    const rotular = series.length >= 2 && series.length <= 4;
-    const W = Math.max(320, el.clientWidth || 800), H = 230, m = { e: 52, d: rotular ? 110 : 16, t: 12, b: 28 };
+    const W = Math.max(300, el.clientWidth || 800), rotular = series.length >= 2 && series.length <= 4 && W >= 520;
+    const H = 230, m = { e: 58, d: rotular ? 110 : 16, t: 12, b: 28 };
     const iw = W - m.e - m.d, ih = H - m.t - m.b;
     const vals = series.flatMap(s => s.valores).filter(v => v != null);
-    const topo = max || topoBonito(Math.max(...vals, 0) * 1.1);
-    const t0 = tempos[0], t1 = tempos[tempos.length - 1];
+    const topo = max || topoBonito(Math.max(...vals, minTopo || 0) * 1.1);
+    const t0 = tempos[0], t1 = tempos[tempos.length - 1], uid = 'g' + (++G_UID);
     const x = t => m.e + (t1 === t0 ? iw / 2 : (t - t0) / (t1 - t0) * iw);
     const y = v => m.t + ih - Math.min(v, topo) / topo * ih;
-    let svg = '';
+    let svg = '', defs = '', areas = '', linhas = '';
     for (let i = 0; i <= 4; i++) {   // grade e eixo Y (recessivos)
         const v = topo * i / 4, yy = y(v);
         svg += `<line x1="${m.e}" x2="${m.e + iw}" y1="${yy}" y2="${yy}" class="g-grade"/><text x="${m.e - 6}" y="${yy + 4}" class="g-eixo" text-anchor="end">${fmt(v)}</text>`;
     }
-    const nx = Math.min(6, tempos.length);
+    const nx = Math.min(comDia ? (W < 760 ? 3 : W < 1000 ? 4 : 6) : W < 520 ? 4 : 6, tempos.length);   // com a data o rotulo e mais largo
     for (let i = 0; i < nx; i++) {   // eixo X
         const t = tempos[Math.round(i * (tempos.length - 1) / Math.max(1, nx - 1))];
         svg += `<text x="${x(t)}" y="${H - 8}" class="g-eixo" text-anchor="${i === 0 ? 'start' : i === nx - 1 ? 'end' : 'middle'}">${fmtHora(t, comDia)}</text>`;
     }
     const finais = [];
     series.forEach((s, si) => {
+        const cor = CORES_SERIE[si % CORES_SERIE.length];
         let d = '', ant = null, trecho = [];
-        const fecharTrecho = () => { if (trecho.length === 1) svg += `<circle cx="${trecho[0][0]}" cy="${trecho[0][1]}" r="2.5" fill="${CORES_SERIE[si]}"/>`; trecho = []; };   // ponto isolado: bolinha
+        if (area) defs += `<linearGradient id="${uid}-${si}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${cor}" stop-opacity="0.32"/><stop offset="1" stop-color="${cor}" stop-opacity="0"/></linearGradient>`;
+        const fecharTrecho = () => {
+            if (trecho.length === 1) linhas += `<circle cx="${trecho[0][0]}" cy="${trecho[0][1]}" r="2.5" fill="${cor}"/>`;   // ponto isolado: bolinha
+            else if (trecho.length > 1 && area) areas += `<path d="M${trecho[0][0]},${m.t + ih}L${trecho.map(q => q.join(',')).join('L')}L${trecho[trecho.length - 1][0]},${m.t + ih}Z" fill="url(#${uid}-${si})"/>`;
+            trecho = [];
+        };
         s.valores.forEach((v, i) => {
             if (v == null) { ant = null; fecharTrecho(); return; }
             const salto = ant !== null && tempos[i] - tempos[ant] > passoMs * 2.5;   // NervOS desligado: interrompe a linha
@@ -2920,29 +3836,31 @@ function graficoLinhas(el, { series, tempos, max, fmt, passoMs, comDia }) {
             ant = i;
         });
         fecharTrecho();
-        if (d) svg += `<path d="${d}" fill="none" stroke="${CORES_SERIE[si]}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
-        if (ant !== null) finais.push({ si, y: y(s.valores[ant]), x: x(tempos[ant]) });
+        if (d) linhas += `<path d="${d}" fill="none" stroke="${cor}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+        let ult = null; s.valores.forEach((v, i) => { if (v != null) ult = i; });
+        if (ult !== null) finais.push({ si, y: y(s.valores[ult]), x: x(tempos[ult]) });
     });
+    svg += (defs ? `<defs>${defs}</defs>` : '') + areas + linhas;
     if (rotular) {   // rotulo direto no fim de cada linha (sem sobrepor)
         finais.sort((a, b) => a.y - b.y);
         for (let i = 1; i < finais.length; i++) if (finais[i].y - finais[i - 1].y < 14) finais[i].y = finais[i - 1].y + 14;
-        for (const f of finais) svg += `<circle cx="${f.x}" cy="${f.y}" r="3" fill="${CORES_SERIE[f.si]}"/><text x="${m.e + iw + 8}" y="${f.y + 4}" class="g-rotulo">${esc(series[f.si].nome).slice(0, 16)}</text>`;
+        for (const f of finais) svg += `<circle cx="${f.x}" cy="${f.y}" r="3" fill="${CORES_SERIE[f.si % CORES_SERIE.length]}"/><text x="${m.e + iw + 8}" y="${f.y + 4}" class="g-rotulo">${esc(series[f.si].nome).slice(0, 16)}</text>`;
     }
     svg += `<line class="g-cursor" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" style="display:none"/><rect class="g-alvo" x="${m.e}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>`;
-    const legenda = series.length >= 2 ? `<div class="g-legenda">${series.map((s, i) => `<span><i style="background:${CORES_SERIE[i]}"></i>${esc(s.nome)}</span>`).join('')}</div>` : '';
+    const legenda = series.length >= 2 ? `<div class="g-legenda">${series.map((s, i) => `<span><i style="background:${CORES_SERIE[i % CORES_SERIE.length]}"></i>${esc(s.nome)}</span>`).join('')}</div>` : '';
     const resumo = series.map(s => { const l = s.valores.filter(v => v != null); return l.length ? { nome: s.nome, min: Math.min(...l), med: l.reduce((a, b) => a + b, 0) / l.length, max: Math.max(...l) } : null; }).filter(Boolean);
     el.innerHTML = `${legenda}<div class="g-area"><svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="${esc(series.map(s => s.nome).join(', '))}">${svg}</svg><div class="g-dica" style="display:none"></div></div>
         <details class="g-tabela"><summary>Ver como tabela</summary><table class="tabela"><thead><tr><th>Série</th><th class="num">Mínimo</th><th class="num">Média</th><th class="num">Máximo</th></tr></thead><tbody>${resumo.map(r => `<tr><td>${esc(r.nome)}</td><td class="num">${fmt(r.min)}</td><td class="num">${fmt(r.med)}</td><td class="num">${fmt(r.max)}</td></tr>`).join('')}</tbody></table></details>`;
     // linha-guia + dica ao passar o mouse
-    const area = el.querySelector('.g-area'), alvo = el.querySelector('.g-alvo'), cursor = el.querySelector('.g-cursor'), dica = el.querySelector('.g-dica');
+    const caixa = el.querySelector('.g-area'), alvo = el.querySelector('.g-alvo'), cursor = el.querySelector('.g-cursor'), dica = el.querySelector('.g-dica');
     const mover = ev => {
-        const r = area.getBoundingClientRect();
+        const r = caixa.getBoundingClientRect();
         if (!r.width) return;   // ainda sem tamanho na tela
         const px = (ev.clientX - r.left) * W / r.width;
         let i = 0, melhor = Infinity;
         tempos.forEach((t, k) => { const dd = Math.abs(x(t) - px); if (dd < melhor) { melhor = dd; i = k; } });
         cursor.setAttribute('x1', x(tempos[i])); cursor.setAttribute('x2', x(tempos[i])); cursor.style.display = '';
-        dica.innerHTML = `<b>${fmtHora(tempos[i], true)}</b>` + series.map((s, si) => `<div><i style="background:${CORES_SERIE[si]}"></i>${esc(s.nome)} <b>${s.valores[i] == null ? '—' : fmt(s.valores[i])}</b></div>`).join('');
+        dica.innerHTML = `<b>${fmtHora(tempos[i], true)}</b>` + series.map((s, si) => `<div><i style="background:${CORES_SERIE[si % CORES_SERIE.length]}"></i>${esc(s.nome)} <b>${s.valores[i] == null ? '—' : fmt(s.valores[i])}</b></div>`).join('');
         dica.style.display = '';
         const esq = x(tempos[i]) * r.width / W;
         dica.style.left = Math.min(Math.max(0, esq + 12), r.width - dica.offsetWidth - 4) + 'px';
@@ -2951,53 +3869,252 @@ function graficoLinhas(el, { series, tempos, max, fmt, passoMs, comDia }) {
     alvo.addEventListener('mouseleave', () => { cursor.style.display = 'none'; dica.style.display = 'none'; });
 }
 
-// barras horizontais (ranking de "quem pesa"): um tom so, valor escrito ao lado
-function graficoBarras(el, itens, fmt, extra) {
+// barras horizontais (ranking de "quem pesa"): um tom so, valor escrito ao lado; extra = linha de detalhe embaixo
+function graficoBarras(el, itens, fmt, extra, vazio = 'Nenhum app rodando no período.') {
     if (!el) return;
-    if (!itens.length) { el.innerHTML = '<div class="mu">Nenhum app rodando no período.</div>'; return; }
+    if (!itens.length) { el.innerHTML = `<div class="mu">${vazio}</div>`; return; }
     const max = Math.max(...itens.map(i => i.v), 0.0001);
     el.innerHTML = itens.map(i => `
-        <div class="g-barra" title="${esc(i.nome)}: ${fmt(i.v)}${extra ? ' · ' + extra(i) : ''}">
+        <div class="g-barra" title="${esc(i.nome)}: ${fmt(i.v)}${extra ? ' · ' + esc(extra(i)) : ''}">
             <span class="g-nome"><span class="tag">${i.tipo === 'container' ? 'docker' : 'app'}</span>${esc(i.nome)}</span>
             <span class="g-trilho"><i style="width:${Math.max(0.5, 100 * i.v / max)}%"></i></span>
             <b class="g-valor">${fmt(i.v)}</b>
+            ${extra ? `<small class="g-barra-extra">${esc(extra(i))}</small>` : ''}
         </div>`).join('');
 }
 
-let GRAF = { periodo: '24h', dados: null };
+let GRAF = { periodo: '24h', dados: null, pesa: 'mem', vivo: null, tique: 0 };
 async function carregarGraficos() {
     if (aba !== 'graficos' || !$('#graf')) return;
     try { GRAF.dados = await api('/api/historico?periodo=' + GRAF.periodo); desenharGraficos(); }
     catch (e) { if (e) $('#g-sis').innerHTML = `<div class=mu>${esc(e.message)}</div>`; }
 }
+function periodoGraf(p) { GRAF.periodo = p; carregarGraficos(); }
+
+// rede agora (a cada 5 s com a aba aberta): velocidade total no resumo e de cada placa
+async function redeAgora() {
+    if (aba !== 'graficos' || !$('#graf') || document.hidden) return;
+    try { GRAF.vivo = await api('/api/rede'); GRAF.redeFalha = ''; }
+    catch (e) {
+        GRAF.vivo = null;
+        // 404: o NervOS rodando e de antes da medicao da rede (o painel ja foi atualizado, o servidor nao)
+        GRAF.redeFalha = e && e.status === 404 ? 'O NervOS que está rodando ainda não mede a rede: reinicie o NervOS (aba Sistema > Reiniciar) para ativar.'
+            : `Não foi possível ler as placas de rede agora${e && e.message ? ` (${e.message})` : ''}.`;
+    }
+    desenharRedeVivo();
+}
+// por que a rede nao foi medida (servidor sem a rota, ou o motivo que ele mandou)
+const textoFalhaRede = () => GRAF.vivo && GRAF.vivo.erro ? `Não foi possível medir a rede: ${GRAF.vivo.erro.replace(/[.\s]+$/, '')}.` : GRAF.redeFalha || '';
+function desenharRedeVivo() {
+    const v = GRAF.vivo, um = (id, val) => { const e = $(id); if (e) e.textContent = val; };
+    um('#g-agora-rx', v && v.rx != null ? fmtBits(v.rx * 8) : '—');
+    um('#g-agora-tx', v && v.tx != null ? fmtBits(v.tx * 8) : '—');
+    const el = $('#g-placas'); if (!el) return;
+    if (!v || (v.erro && !v.placas.length)) { el.innerHTML = `<div class="g-rede-erro">${esc(textoFalhaRede())}</div>`; return; }
+    if (!v.placas.length) { el.innerHTML = '<div class="mu">Nenhuma placa de rede física encontrada.</div>'; return; }
+    const link = mbps => mbps >= 1000 ? `${+(mbps / 1000).toFixed(1)} Gbps` : `${mbps} Mbps`;
+    el.innerHTML = [...v.placas].sort((a, b) => b.ativa - a.ativa).map(p => `
+        <div class="g-placa${p.ativa ? '' : ' off'}">
+            <span class="g-placa-nome"><b title="${esc(p.nome)}">${esc(p.nome)}</b><small class="mu">${p.ativa ? esc([p.ip, p.mbps ? `link de ${link(p.mbps)}` : ''].filter(Boolean).join(' · ') || 'conectada') : 'desconectada'}</small></span>
+            <span class="g-placa-v" title="Recebendo"><i class="g-seta rx">↓</i>${p.rx != null ? fmtBits(p.rx * 8) : '—'}</span>
+            <span class="g-placa-v" title="Enviando"><i class="g-seta tx">↑</i>${p.tx != null ? fmtBits(p.tx * 8) : '—'}</span>
+        </div>`).join('');
+}
+
 function desenharGraficos() {
     const h = GRAF.dados; if (!h || !$('#graf')) return;
-    document.querySelectorAll('#graf .g-periodo .btn').forEach(b => b.classList.toggle('on', b.dataset.p === h.periodo));
-    const p = h.pontos, tempos = p.map(x => x.t), sete = h.periodo === '7d';
-    const passo = sete ? 15 * 60000 : 5 * 60000, pct = v => `${Math.round(v)}%`, mb = v => v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${Math.round(v)} MB`;
-    if (p.length < 2) {
-        const msg = '<div class="mu">Coletando dados… o gráfico aparece depois de alguns minutos com o NervOS ligado.</div>';
-        ['#g-sis', '#g-disco', '#g-mem'].forEach(s => { $(s).innerHTML = msg; });
-    } else {
-        graficoLinhas($('#g-sis'), { series: [{ nome: 'CPU', valores: p.map(x => x.cpu) }, { nome: 'Memória', valores: p.map(x => x.ram) }], tempos, max: 100, fmt: pct, passoMs: passo, comDia: sete });
+    document.querySelectorAll('#graf .g-periodo .usr-aba').forEach(b => b.classList.toggle('on', b.dataset.p === h.periodo));
+    const p = h.pontos, sete = h.periodo === '7d', pct = v => `${Math.round(v)}%`;
+    const base = { tempos: p.map(x => x.t), passoMs: sete ? 15 * 60000 : 5 * 60000, comDia: sete };
+    // resumo do periodo (a rede "agora" vem do /api/rede)
+    const estat = l => { l = l.filter(v => v != null); return l.length ? { med: l.reduce((a, b) => a + b, 0) / l.length, max: Math.max(...l) } : null; };
+    const cpu = estat(p.map(x => x.cpu)), ram = estat(p.map(x => x.ram)), rx = estat(p.map(x => x.r ? x.r[0] : null)), tx = estat(p.map(x => x.r ? x.r[1] : null));
+    const tile = (rot, val, sub, id) => `<div class="proc-stat g-stat"><span class="proc-stat-rot">${rot}</span><b${id ? ` id="${id}"` : ''}>${val}</b><small>${sub}</small></div>`;
+    $('#g-resumo').innerHTML = [
+        tile('CPU', cpu ? pct(cpu.med) : '—', cpu ? `média · pico ${pct(cpu.max)}` : 'coletando…'),
+        tile('Memória', ram ? pct(ram.med) : '—', ram ? `média · pico ${pct(ram.max)}` : 'coletando…'),
+        tile('↓ Download', '—', rx ? `pico ${fmtBits(rx.max * 8)}` : 'recebendo agora', 'g-agora-rx'),
+        tile('↑ Upload', '—', tx ? `pico ${fmtBits(tx.max * 8)}` : 'enviando agora', 'g-agora-tx'),
+        tile('Tráfego total', h.rede ? fmtBytes(h.rede.rx + h.rede.tx) : '—', h.rede ? `↓ ${fmtBytes(h.rede.rx)} · ↑ ${fmtBytes(h.rede.tx)}` : 'medindo…')
+    ].join('');
+    desenharRedeVivo();   // repoe a velocidade de agora no resumo recem-desenhado
+    if (p.length < 2) ['#g-sis', '#g-rede', '#g-disco'].forEach(s => { $(s).innerHTML = AVISO_GRAF; });
+    else {
+        graficoLinhas($('#g-sis'), { ...base, series: [{ nome: 'CPU', valores: p.map(x => x.cpu) }, { nome: 'Memória', valores: p.map(x => x.ram) }], max: 100, fmt: pct, area: true });
+        if (p.some(x => x.r)) graficoLinhas($('#g-rede'), { ...base, series: [{ nome: 'Download', valores: p.map(x => x.r ? x.r[0] * 8 : null) }, { nome: 'Upload', valores: p.map(x => x.r ? x.r[1] * 8 : null) }], fmt: fmtBits, area: true, minTopo: 1e4 });
+        else $('#g-rede').innerHTML = textoFalhaRede() ? '<div class="g-rede-erro">A rede não está sendo medida: o motivo aparece logo abaixo, em Placas de rede.</div>' : '<div class="mu">Medindo a rede… o gráfico aparece em alguns minutos.</div>';
         // todos os discos que aparecem no periodo (pendrive que saiu continua no historico); ate 8, os mais cheios
         const ultimo = {}; p.forEach(x => Object.entries(x.d || {}).forEach(([k, v]) => { ultimo[k] = v; }));
         const discos = Object.keys(ultimo).sort((a, b) => ultimo[b] - ultimo[a]).slice(0, 8).sort();
-        graficoLinhas($('#g-disco'), { series: discos.map(d => ({ nome: d, valores: p.map(x => x.d && x.d[d] != null ? x.d[d] : null) })), tempos, max: 100, fmt: pct, passoMs: passo, comDia: sete });
-        const top = [...h.consumo].sort((a, b) => b.mem - a.mem).slice(0, 5);
-        const chave = t => t.tipo === 'container' ? 'c' : 'a';
-        $('#g-mem-t').textContent = top.length ? `Memória dos ${top.length} apps que mais usam` : 'Memória por app';
-        if (top.length) graficoLinhas($('#g-mem'), { series: top.map(t => ({ nome: t.nome, valores: p.map(x => x[chave(t)] && x[chave(t)][t.nome] ? x[chave(t)][t.nome][1] : null) })), tempos, fmt: mb, passoMs: passo, comDia: sete });
-        else $('#g-mem').innerHTML = '<div class="mu">Nenhum app rodando no período.</div>';
+        graficoLinhas($('#g-disco'), { ...base, series: discos.map(d => ({ nome: d, valores: p.map(x => x.d && x.d[d] != null ? x.d[d] : null) })), max: 100, fmt: pct, area: discos.length === 1 });
     }
-    const ram = h.memTotalMB;
-    graficoBarras($('#g-top-mem'), [...h.consumo].sort((a, b) => b.mem - a.mem).slice(0, 10).map(c => ({ ...c, v: c.mem })), mb, i => `pico ${mb(i.memMax)} · ${(100 * i.mem / ram).toFixed(1)}% da RAM`);
-    graficoBarras($('#g-top-cpu'), [...h.consumo].sort((a, b) => b.cpu - a.cpu).slice(0, 10).map(c => ({ ...c, v: c.cpu })), v => `${v.toFixed(1)}%`);
+    desenharPesa();
+}
+
+// "quem esta pesando": ranking da media no periodo e a linha do tempo dos 5 primeiros, por memoria, CPU ou rede
+function desenharPesa() {
+    const h = GRAF.dados; if (!h || !$('#g-top')) return;
+    document.querySelectorAll('#graf .g-pesa-abas .usr-aba').forEach(b => b.classList.toggle('on', b.dataset.k === GRAF.pesa));
+    const p = h.pontos, sete = h.periodo === '7d', ram = h.memTotalMB;
+    const base = { tempos: p.map(x => x.t), passoMs: sete ? 15 * 60000 : 5 * 60000, comDia: sete };
+    const chave = t => t.tipo === 'container' ? 'c' : 'a', pct1 = v => `${v.toFixed(1)}%`;
+    const linhasApps = (top, pega, fmt, extra = {}) => {
+        if (p.length < 2) { $('#g-app').innerHTML = AVISO_GRAF; return; }
+        if (!top.length) { $('#g-app').innerHTML = '<div class="mu">Nenhum app rodando no período.</div>'; return; }
+        graficoLinhas($('#g-app'), { ...base, ...extra, fmt, series: top.map(t => ({ nome: t.nome, valores: p.map(x => { const v = x[chave(t)] && x[chave(t)][t.nome]; return v ? pega(v) : null; }) })) });
+    };
+    $('#g-nota').innerHTML = '';
+    if (GRAF.pesa === 'cpu') {
+        const l = [...h.consumo].sort((a, b) => b.cpu - a.cpu);
+        graficoBarras($('#g-top'), l.slice(0, 10).map(c => ({ ...c, v: c.cpu })), pct1);
+        $('#g-app-t').textContent = 'CPU ao longo do tempo (% da máquina)';
+        linhasApps(l.slice(0, 5), v => v[0], pct1);
+    } else if (GRAF.pesa === 'rede') {
+        // trafego so dos apps do Docker; os apps do sistema mostram as conexoes abertas
+        const dk = h.consumo.filter(c => c.rx != null).map(c => ({ ...c, v: (c.rx + c.tx) * 8 })).sort((a, b) => b.v - a.v);
+        graficoBarras($('#g-top'), dk.slice(0, 10), fmtBits, i => `↓ ${fmtBytes(i.rxTotal)} recebidos · ↑ ${fmtBytes(i.txTotal)} enviados no período`, 'Nenhum app do Docker com a rede medida no período.');
+        const sis = h.consumo.filter(c => c.conexoes != null).sort((a, b) => b.conexoes - a.conexoes);
+        $('#g-nota').innerHTML = (sis.length ? '<h4 class="g-titulo">Apps do sistema <span class="mu">conexões abertas, média no período</span></h4><div id="g-conex"></div>' : '')
+            + '<p class="mu g-nota-txt">O Linux não informa quanto cada programa trafega na rede: o tráfego aparece nos apps do Docker, e os apps do sistema mostram quantas conexões estão abertas.</p>';
+        if (sis.length) graficoBarras($('#g-conex'), sis.slice(0, 10).map(c => ({ ...c, v: c.conexoes })), v => `${+v.toFixed(1)} ${v >= 0.95 && v < 1.05 ? 'conexão' : 'conexões'}`);
+        $('#g-app-t').textContent = 'Rede dos apps do Docker ao longo do tempo (download + upload)';
+        linhasApps(dk.slice(0, 5), v => v[2] != null ? (v[2] + (v[3] || 0)) * 8 : null, fmtBits, { minTopo: 1e4 });
+    } else {
+        const l = [...h.consumo].sort((a, b) => b.mem - a.mem);
+        graficoBarras($('#g-top'), l.slice(0, 10).map(c => ({ ...c, v: c.mem })), fmtMB, i => `pico de ${fmtMB(i.memMax)} · ${(100 * i.mem / ram).toFixed(1)}% da memória`);
+        $('#g-app-t').textContent = 'Memória ao longo do tempo';
+        linhasApps(l.slice(0, 5), v => v[1], fmtMB);
+    }
 }
 window.addEventListener('resize', () => { clearTimeout(GRAF.resize); GRAF.resize = setTimeout(() => { if (aba === 'graficos') desenharGraficos(); }, 200); });
 
 // ---- tarefas agendadas ----
 const DIAS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const DIAS_LONGOS = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+const TAR_VISTA = { filtro: 'todas', q: '' };
+const NOMES_ACAO = { start: 'Iniciar', stop: 'Parar', restart: 'Reiniciar', shutdown: 'Desligar', backup: 'Backup' };
+const NOMES_TIPO = { container: 'Container', projeto: 'App do sistema', backup: 'Backup', nervos: 'NervOS', windows: 'Servidor' };
+// icones em SVG (cor pelo CSS, currentColor)
+const svgTar = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICONES_TAREFA = {
+    container: svgTar('<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/>'),
+    projeto: svgTar('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 13l-2 2 2 2M12 17h4"/>'),
+    backup: svgTar('<path d="M4 7h16v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M3 4h18v3H3zM12 10v7M9 14l3 3 3-3"/>'),
+    nervos: svgTar('<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v4.5h-4.5"/>'),
+    windows: svgTar('<path d="M3 5.5 10.5 4.5v7H3zM13 4.2 21 3v8.5h-8zM3 13h7.5v7L3 19zM13 13h8v8l-8-1.2z"/>'),
+    relogio: svgTar('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+};
+// "em 2 h 10 min", "em 3 dias"
+const emQuanto = iso => {
+    const min = Math.round((new Date(iso) - Date.now()) / 60000);
+    if (min < 1) return 'em instantes';
+    if (min < 60) return `em ${min} min`;
+    if (min < 1440) return `em ${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
+    const d = Math.round(min / 1440); return `em ${d} dia${d > 1 ? 's' : ''}`;
+};
+const haQuanto = iso => {
+    const min = Math.round((Date.now() - new Date(iso)) / 60000);
+    if (min < 1) return 'agora há pouco';
+    if (min < 60) return `há ${min} min`;
+    if (min < 1440) return `há ${Math.floor(min / 60)} h`;
+    const d = Math.round(min / 1440); return d === 1 ? 'ontem' : `há ${d} dias`;
+};
+const falhouTarefa = t => !t.rodando && t.ultima && !t.ultima.ok;
+const FILTROS_TAREFA = { todas: () => true, ativas: t => t.ativa, pausadas: t => !t.ativa, falhas: falhouTarefa };
+
+function filtrarTarefas(f) {
+    TAR_VISTA.filtro = f;
+    document.querySelectorAll('#tar .tar-filtro').forEach(b => b.classList.toggle('on', b.dataset.f === f));
+    listarTarefas();
+}
+// so o que muda com o tempo/estado: resumo, linha do tempo e cartoes
+function desenharTarefas() {
+    if (aba !== 'tarefas' || !$('#tar-grade')) return;
+    resumoTarefas(); linhaTempoTarefas(); listarTarefas();
+}
+
+function resumoTarefas() {
+    const ativas = TAREFAS.filter(t => t.ativa), falhas = TAREFAS.filter(falhouTarefa), rodando = TAREFAS.filter(t => t.rodando);
+    const prox = ativas.filter(t => t.proxima).sort((a, b) => new Date(a.proxima) - new Date(b.proxima))[0];
+    const cartao = (rot, val, sub, cls = '', extra = '') => `<div class="proc-stat tar-stat ${cls}"${extra}><span class="proc-stat-rot">${rot}</span><b>${val}</b><small>${sub}</small></div>`;
+    $('#tar-resumo').innerHTML = cartao('Ativas', `${ativas.length}<span class="mu"> / ${TAREFAS.length}</span>`, TAREFAS.length - ativas.length ? `${TAREFAS.length - ativas.length} pausada${TAREFAS.length - ativas.length > 1 ? 's' : ''}` : 'todas ligadas')
+        + cartao('Próxima', prox ? esc(emQuanto(prox.proxima)) : '—', prox ? `${esc(prox.nome)} · ${esc(fmtHora(prox.proxima, true))}` : 'nada agendado', 'tar-stat-prox', prox ? ` onclick="focarTarefa(${q(prox.id)})" title="Ver a tarefa"` : '')
+        + (rodando.length ? cartao('Rodando agora', rodando.length, esc(rodando.map(t => t.nome).join(', ')), 'tar-stat-rodando')
+            : cartao('Com falha', falhas.length, falhas.length ? 'na última execução' : 'tudo certo', falhas.length ? 'cheio' : 'tar-stat-ok', falhas.length ? ` onclick="filtrarTarefas('falhas')" title="Mostrar só as que falharam"` : ''));
+    for (const [k, f] of Object.entries(FILTROS_TAREFA)) { const n = $('#tar-n-' + k); if (n) n.textContent = TAREFAS.filter(f).length; }
+}
+
+// faixa das proximas 24 h: cada tarefa ativa aparece no horario da proxima execucao (relogio do servidor)
+function linhaTempoTarefas() {
+    const el = $('#tar-tempo'); if (!el) return;
+    const agora = Date.now(), DIA = 864e5, pos = ms => (ms - agora) / DIA * 100;
+    const marcas = TAREFAS.filter(t => t.ativa && t.proxima && new Date(t.proxima) - agora < DIA).map(t => ({ t, p: pos(new Date(t.proxima).getTime()) })).sort((a, b) => a.p - b.p);
+    let ticks = '';
+    const h0 = new Date(agora); h0.setMinutes(0, 0, 0);
+    for (let k = 1; k <= 24; k++) {
+        const d = new Date(h0.getTime() + k * 36e5), p = pos(d.getTime());
+        if (p > 100) break;
+        const forte = d.getHours() % 6 === 0;
+        ticks += `<i class="tar-tick${forte ? ' forte' : ''}" style="left:${p.toFixed(2)}%">${d.getHours() % 3 === 0 && p > 8 && p < 96 ? `<span>${d.getHours() === 0 ? DIAS[d.getDay()] : String(d.getHours()).padStart(2, '0') + 'h'}</span>` : ''}</i>`;
+    }
+    // marcas no mesmo horario (ou muito perto) sobem uma linha
+    const nivel = [];
+    el.innerHTML = `<div class="tar-tempo-cab"><b>Próximas 24 horas</b><span class="mu">${marcas.length ? `${marcas.length} execuç${marcas.length > 1 ? 'ões' : 'ão'} programada${marcas.length > 1 ? 's' : ''}` : 'nenhuma execução programada'}</span></div>
+        <div class="tar-trilho"><i class="tar-agora" title="Agora"><span>agora</span></i>${ticks}${marcas.map(({ t, p }) => {
+            let n = 0; while (nivel[n] != null && p - nivel[n] < 5) n++; nivel[n] = p;
+            return `<button class="tar-marca tipo-${t.alvo.tipo}${t.rodando ? ' rodando' : ''}" style="left:${p.toFixed(2)}%;--n:${Math.min(n, 3)}" onclick="focarTarefa(${q(t.id)})" title="${esc(t.nome)} · ${esc(fmtHora(t.proxima, true))} (${esc(emQuanto(t.proxima))})"><span>${esc(t.hora)}</span></button>`;
+        }).join('')}</div>`;
+}
+
+const cartaoTarefa = t => {
+    const tipo = t.alvo.tipo, falhou = falhouTarefa(t), u = t.ultima;
+    const ultima = t.rodando ? '<span class="tar-status rodando"><i class="pulso"></i>rodando…</span>'
+        : u ? `<span class="tar-status ${u.ok ? 'ok' : 'erro'}">${u.ok ? '✔ concluída' : '✖ falhou'}</span><small title="${esc(fmtHora(u.em, true))}${u.msg && u.msg !== 'ok' ? ' · ' + esc(u.msg) : ''}">${esc(haQuanto(u.em))}</small>`
+        : '<span class="tar-status">ainda não rodou</span>';
+    return `<article class="tar-item tipo-${tipo}${t.ativa ? '' : ' inativa'}${t.rodando ? ' rodando' : ''}${falhou ? ' falhou' : ''}" id="tar-${esc(t.id)}">
+        <div class="tar-cab">
+            <span class="tar-ic" title="${NOMES_TIPO[tipo] || ''}">${ICONES_TAREFA[tipo] || ICONES_TAREFA.relogio}</span>
+            <div class="tar-nome"><b title="${esc(t.nome)}">${esc(t.nome)}</b><small title="${esc(t.descricao)}">${esc(t.nome !== t.descricao ? t.descricao : NOMES_TIPO[tipo] || '')}</small></div>
+            <label class="chave" title="${t.ativa ? 'Pausar' : 'Ativar'} a tarefa"><input type="checkbox" ${t.ativa ? 'checked' : ''} onchange="alternarTarefa(${q(t.id)}, this.checked)" aria-label="Tarefa ativa"><i></i></label>
+        </div>
+        <div class="tar-quando">
+            <span class="tar-hora">${esc(t.hora)}</span>
+            <div class="tar-dias-col"><span class="tar-dias" title="${esc(diasTexto(t.dias))}">${DIAS.map((d, i) => `<i class="${t.dias.includes(i) ? 'on' : ''}" title="${DIAS_LONGOS[i]}">${d[0]}</i>`).join('')}</span><small>${esc(diasTexto(t.dias))}</small></div>
+            <span class="tar-acao a-${esc(t.acao)}">${NOMES_ACAO[t.acao] || esc(t.acao)}</span>
+        </div>
+        <div class="tar-info">
+            <div><span class="tar-rot">Próxima</span>${t.proxima ? `<b>${esc(emQuanto(t.proxima))}</b><small>${esc(fmtHora(t.proxima, true))}</small>` : `<b class="mu">${t.ativa ? '—' : 'pausada'}</b>`}</div>
+            <div><span class="tar-rot">Última execução</span>${ultima}</div>
+        </div>
+        ${falhou && u.msg ? `<div class="tar-erro" title="${esc(u.msg)}">${esc(String(u.msg).slice(0, 160))}</div>` : ''}
+        <div class="tar-acoes">
+            ${t.rodando ? '<button class="btn" disabled>Executando…</button>' : `<button class="btn tar-exec" onclick="executarTarefa(${q(t.id)}, this)" title="Rodar agora, sem esperar o horário">▶ Executar</button>`}
+            ${tipo === 'windows' ? '<button class="btn" onclick="cancelarWindows(this)" title="Cancela um reinício/desligamento do servidor que já está na contagem de 60 s">Cancelar</button>' : ''}
+            <span class="tar-esp"></span>
+            <button class="btn ic" onclick="modalTarefa(${q(t.id)})" title="Editar" aria-label="Editar">✎</button>
+            <button class="btn ic d" onclick="excluirTarefa(${q(t.id)})" title="Excluir" aria-label="Excluir">🗑</button>
+        </div>
+    </article>`;
+};
+
+function listarTarefas() {
+    const g = $('#tar-grade'); if (!g) return;
+    const f = TAR_VISTA.q.trim().toLowerCase();
+    // rodando e com falha primeiro, depois pela proxima execucao; pausadas no fim
+    const ordem = t => t.rodando ? 0 : falhouTarefa(t) ? 1 : t.ativa ? 2 : 3;
+    const l = TAREFAS.filter(FILTROS_TAREFA[TAR_VISTA.filtro] || FILTROS_TAREFA.todas)
+        .filter(t => !f || t.nome.toLowerCase().includes(f) || t.descricao.toLowerCase().includes(f))
+        .sort((a, b) => ordem(a) - ordem(b) || (a.proxima ? new Date(a.proxima) : Infinity) - (b.proxima ? new Date(b.proxima) : Infinity) || a.nome.localeCompare(b.nome, 'pt-BR'));
+    g.innerHTML = l.map(cartaoTarefa).join('') || `<div class="mu tar-nada">Nenhuma tarefa ${f ? 'encontrada para essa busca' : TAR_VISTA.filtro === 'falhas' ? 'com falha' : TAR_VISTA.filtro === 'pausadas' ? 'pausada' : 'ativa'}.</div>`;
+}
+
+// leva ate o cartao (vindo da linha do tempo ou do resumo) e pisca
+function focarTarefa(id) {
+    if (TAR_VISTA.filtro !== 'todas' || TAR_VISTA.q) { TAR_VISTA.q = ''; const i = $('#tar-q'); if (i) i.value = ''; filtrarTarefas('todas'); }
+    const c = document.getElementById('tar-' + id); if (!c) return;
+    c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    c.classList.remove('foco'); void c.offsetWidth; c.classList.add('foco');
+}
 const diasTexto = d => d.length === 7 ? 'Todos os dias' : d.join() === '1,2,3,4,5' ? 'Dias úteis' : d.join() === '0,6' ? 'Fim de semana' : d.map(i => DIAS[i]).join(', ');
 let TAREFAS = [];
 
@@ -3052,7 +4169,7 @@ async function modalTarefa(id) {
             <div class="mu">O servidor avisa e espera 60 s antes de reiniciar. Para os apps voltarem sozinhos, ative <b>Sistema &gt; NervOS abre com o sistema</b>.</div>
         </div>
         <div class="perm-topo"><b>Dias</b><span class="mu"><a onclick="diasTarefa([0,1,2,3,4,5,6])">todos</a> · <a onclick="diasTarefa([1,2,3,4,5])">dias úteis</a> · <a onclick="diasTarefa([0,6])">fim de semana</a></span></div>
-        <div class="dias-tarefa">${DIAS.map((d, i) => `<label class="check"><input type="checkbox" class="tf-dia" value="${i}" ${t.dias.includes(i) ? 'checked' : ''}> ${d}</label>`).join('')}</div>
+        <div class="dias-tarefa">${DIAS.map((d, i) => `<label class="check" title="${DIAS_LONGOS[i]}"><input type="checkbox" class="tf-dia" value="${i}" ${t.dias.includes(i) ? 'checked' : ''}> ${d}</label>`).join('')}</div>
         <label class="check"><input id="tf-ativa" type="checkbox" ${t.ativa ? 'checked' : ''}> Tarefa ativa</label>
         <div class="mu">Os horários seguem o relógio do servidor. Se o NervOS estiver desligado no horário, a tarefa não roda naquele dia.</div>`,
         'Salvar', async () => {
@@ -3095,6 +4212,7 @@ function diasTarefa(l) { document.querySelectorAll('#confirm-modal .tf-dia').for
 
 async function alternarTarefa(id, ativa) {
     const t = TAREFAS.find(x => x.id === id); if (!t) return;
+    const c = document.getElementById('tar-' + id); if (c) c.classList.toggle('inativa', !ativa);
     try { await api('/api/tarefas/' + id, { method: 'PUT', body: JSON.stringify({ ativa }) }); } catch (e) { if (e) alert(e.message); }   // so o interruptor: nao desfaz edicao de outra pessoa
     render();
 }
@@ -3129,23 +4247,99 @@ function excluirTarefa(id) {
 
 // ---- atividades ----
 const TIPOS_ATIV = { login: 'Login', containers: 'Containers', projetos: 'Projetos', loja: 'Loja', arquivos: 'Arquivos', usuarios: 'Usuários', sistema: 'Sistema', tarefas: 'Tarefas', processos: 'Processos' };
-let ATIV = { q: '', usuario: '', tipo: '', pag: 1 }, ATIV_BUSCA = null;
-async function carregarAtividades() {
+const ICONES_ATIV = {
+    login: svgTar('<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M16 7l3 3M14 9l2 2"/>'),
+    containers: ICONES_TAREFA.container, projetos: ICONES_TAREFA.projeto, tarefas: ICONES_TAREFA.relogio,
+    loja: svgTar('<path d="M5 8h14l-1.2 11.1a1 1 0 0 1-1 .9H7.2a1 1 0 0 1-1-.9z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/>'),
+    arquivos: svgTar('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+    usuarios: svgTar('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14a6.5 6.5 0 0 1 3 6"/>'),
+    sistema: svgTar('<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>'),
+    processos: svgTar('<path d="M3 12h4l3-7 4 14 3-7h4"/>'),
+};
+let ATIV = { q: '', usuario: '', tipo: '', falhas: '', pag: 1 }, ATIV_BUSCA = null, ATIV_ITENS = [];
+
+// a mesma pessoa tem sempre a mesma cor
+const avatarAtiv = u => { let h = 0; for (const c of u.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) % 360; return `<i class="ativ-av" style="--h:${h}" aria-hidden="true">${esc((u[0] || '?').toUpperCase())}</i>`; };
+// destaca o termo buscado no texto (tudo escapado)
+const marcarAtiv = (t, termo) => {
+    t = String(t); const k = (termo || '').trim().toLowerCase(); if (!k) return esc(t);
+    const low = t.toLowerCase(); let i = 0, j, out = '';
+    while ((j = low.indexOf(k, i)) >= 0) { out += esc(t.slice(i, j)) + `<mark>${esc(t.slice(j, j + k.length))}</mark>`; i = j + k.length; }
+    return out + esc(t.slice(i));
+};
+const diaAtiv = iso => {
+    const d = new Date(iso), h = new Date(); d.setHours(0, 0, 0, 0); h.setHours(0, 0, 0, 0);
+    const n = Math.round((h - d) / 864e5), longo = d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
+    return n === 0 ? ['Hoje', longo] : n === 1 ? ['Ontem', longo] : [longo, d.getFullYear() !== h.getFullYear() ? String(d.getFullYear()) : ''];
+};
+const itemAtiv = a => {
+    const d = new Date(a.em), falhou = a.ok === false, nomeTipo = TIPOS_ATIV[a.tipo] || a.tipo;
+    return `<div class="ativ-item at-${esc(a.tipo)}${falhou ? ' falhou' : ''}">
+            <time class="ativ-hora" title="${esc(d.toLocaleString('pt-BR'))}">${esc(d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }))}</time>
+            <span class="ativ-ic" title="${esc(nomeTipo)}">${ICONES_ATIV[a.tipo] || ICONES_TAREFA.relogio}</span>
+            <div class="ativ-corpo">
+                <div class="ativ-linha"><a class="ativ-usu" onclick="filtrarAtiv('usuario', ${q(a.usuario)})" title="Ver só as atividades de ${esc(a.usuario)}">${avatarAtiv(a.usuario)}${esc(a.usuario)}</a> <span class="ativ-txt">${marcarAtiv(a.texto, ATIV.q)}</span></div>
+                <div class="ativ-meta"><a onclick="filtrarAtiv('tipo', ${q(a.tipo)})" title="Ver só ${esc(nomeTipo)}">${esc(nomeTipo)}</a><span>${esc(haQuanto(a.em))}</span>${falhou ? '<b class="ativ-falha">falhou</b>' : ''}</div>
+            </div>
+        </div>`;
+};
+
+// campo: usuario | tipo | falhas; clicar de novo no mesmo filtro tira o filtro (exceto vindo do select/botao)
+function filtrarAtiv(campo, v, direto) {
+    ATIV[campo] = !direto && ATIV[campo] === v ? '' : v;
+    const s = $('#at-u'); if (s) s.value = ATIV.usuario;
+    const f = $('#at-falhas'); if (f) f.classList.toggle('on', !!ATIV.falhas);
+    carregarAtividades();
+}
+
+function resumoAtiv(r) {
+    const s = r.resumo; if (!s) return;
+    const cartao = (rot, val, sub, cls = '', extra = '') => `<div class="proc-stat tar-stat ${cls}"${extra}><span class="proc-stat-rot">${rot}</span><b>${val}</b><small>${sub}</small></div>`;
+    const max = Math.max(1, ...s.dias.map(d => d.n));
+    const nomeDia = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' }); };
+    $('#at-resumo').innerHTML = cartao('Últimas 24 h', s.h24, `ação${s.h24 === 1 ? '' : 'ões'} no painel`)
+        + cartao('Falhas (24 h)', s.falhas24, s.falhas24 ? 'clique para ver' : 'nenhuma', s.falhas24 ? 'cheio' : 'tar-stat-ok', s.falhas24 ? ` onclick="filtrarAtiv('falhas', '1', true)" title="Mostrar só as falhas"` : '')
+        + cartao('Pessoas (24 h)', s.pessoas24, s.pessoas24 === 1 ? 'usou o painel' : 'usaram o painel')
+        + `<div class="proc-stat ativ-grafico"><span class="proc-stat-rot">Últimos 14 dias</span>
+            <div class="ativ-barras">${s.dias.map((d, i) => `<i class="${i === s.dias.length - 1 ? 'hoje' : ''}" style="--v:${Math.max(d.n ? 6 : 2, d.n / max * 100).toFixed(0)}%;--f:${d.n ? (d.falhas / d.n * 100).toFixed(0) : 0}%" title="${esc(nomeDia(d.dia))}: ${d.n} atividade${d.n === 1 ? '' : 's'}${d.falhas ? `, ${d.falhas} com falha` : ''}"></i>`).join('')}</div>
+            <small class="ativ-barras-leg"><span>${esc(nomeDia(s.dias[0].dia))}</span><span>hoje</span></small></div>`;
+    // chips de tipo com a quantidade de cada (so os que ja aconteceram)
+    const tipos = Object.keys(TIPOS_ATIV).filter(k => s.porTipo[k] || ATIV.tipo === k), total = Object.values(s.porTipo).reduce((a, n) => a + n, 0);
+    $('#at-tipos').innerHTML = `<button class="ativ-chip${ATIV.tipo ? '' : ' on'}" onclick="filtrarAtiv('tipo', '', true)">Todos <span>${total}</span></button>`
+        + tipos.map(k => `<button class="ativ-chip at-${k}${ATIV.tipo === k ? ' on' : ''}" onclick="filtrarAtiv('tipo', '${k}', true)">${ICONES_ATIV[k]}${TIPOS_ATIV[k]} <span>${s.porTipo[k] || 0}</span></button>`).join('');
+}
+
+async function carregarAtividades(mais) {
     const t = $('#at-t'); if (!t) return;
+    const pag = mais ? ATIV.pag + 1 : 1;
     try {
-        const r = await api('/api/atividades?' + new URLSearchParams({ ...ATIV, por: 50 }));
+        const r = await api('/api/atividades?' + new URLSearchParams({ q: ATIV.q, usuario: ATIV.usuario, tipo: ATIV.tipo, falhas: ATIV.falhas, pag, por: 50 }));
+        if (!$('#at-t')) return;
+        if (mais && r.pagina !== pag) return;   // a lista encolheu no meio: nada novo para juntar
         ATIV.pag = r.pagina;
-        const sel = $('#at-u'); if (sel && sel.options.length <= 1) sel.innerHTML = '<option value="">Todos os usuários</option>' + r.usuarios.map(u => `<option ${ATIV.usuario === u ? 'selected' : ''}>${esc(u)}</option>`).join('');
-        t.innerHTML = r.itens.map(a => `
-            <tr class="${a.ok ? '' : 'falhou'}">
-                <td class="num mu" title="${esc(new Date(a.em).toLocaleString('pt-BR'))}">${esc(new Date(a.em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</td>
-                <td><b>${esc(a.usuario)}</b></td>
-                <td><span class="tag">${esc(TIPOS_ATIV[a.tipo] || a.tipo)}</span></td>
-                <td>${a.ok ? '' : '⚠ '}${esc(a.texto)}</td>
-            </tr>`).join('') || '<tr><td colspan="4" class="mu">Nenhuma atividade encontrada.</td></tr>';
-        $('#at-n').textContent = `${r.total} atividade${r.total === 1 ? '' : 's'}`;
-        $('#at-pag').innerHTML = r.paginas > 1 ? `<button class="btn seta" onclick="ATIV.pag--;carregarAtividades()" ${r.pagina <= 1 ? 'disabled' : ''}>‹</button><span class="mu">página ${r.pagina} de ${r.paginas}</span><button class="btn seta" onclick="ATIV.pag++;carregarAtividades()" ${r.pagina >= r.paginas ? 'disabled' : ''}>›</button>` : '';
-    } catch (e) { if (e) t.innerHTML = `<tr><td colspan="4" class="mu">${esc(e.message)}</td></tr>`; }
+        ATIV_ITENS = mais ? ATIV_ITENS.concat(r.itens) : r.itens;
+        const sel = $('#at-u');
+        if (sel && document.activeElement !== sel) sel.innerHTML = '<option value="">Todos os usuários</option>' + [...new Set([...r.usuarios, ATIV.usuario].filter(Boolean))].map(u => `<option ${ATIV.usuario === u ? 'selected' : ''}>${esc(u)}</option>`).join('');
+        resumoAtiv(r);
+        // agrupa por dia
+        let html = '', diaAtual = '';
+        for (const a of ATIV_ITENS) {
+            const [tit, sub] = diaAtiv(a.em);
+            if (tit !== diaAtual) { html += `${diaAtual ? '</div></section>' : ''}<section class="ativ-dia"><h4 class="ativ-dia-tit"><span>${esc(tit)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</h4><div class="ativ-lista">`; diaAtual = tit; }
+            html += itemAtiv(a);
+        }
+        const filtrado = ATIV.q || ATIV.usuario || ATIV.tipo || ATIV.falhas;
+        t.innerHTML = html ? html + '</div></section>' : `<div class="ativ-vazio"><b>${filtrado ? 'Nenhuma atividade com esses filtros' : 'Nenhuma atividade ainda'}</b>${filtrado ? `<button class="btn" onclick="limparAtiv()">Limpar filtros</button>` : '<span class="mu">Tudo o que for feito no painel aparece aqui.</span>'}</div>`;
+        $('#at-n').textContent = `${r.total} atividade${r.total === 1 ? '' : 's'}${filtrado ? ' encontrada' + (r.total === 1 ? '' : 's') : ''}`;
+        $('#at-pag').innerHTML = r.pagina < r.paginas ? `<button class="btn" onclick="this.disabled=true;carregarAtividades(true)">Carregar mais <span class="mu">(${r.total - ATIV_ITENS.length} restantes)</span></button>`
+            : ATIV_ITENS.length > 8 ? '<span class="mu">Fim do registro</span>' : '';
+        const v = $('#at-vivo'); if (v) v.innerHTML = ATIV.pag === 1 ? '<i class="pulso"></i> ao vivo' : '<i class="pulso parado"></i> pausado (volte ao topo para atualizar)';
+    } catch (e) { if (e && $('#at-t')) t.innerHTML = `<div class="mu ativ-vazio">${esc(e.message)}</div>`; }
+}
+function limparAtiv() {
+    Object.assign(ATIV, { q: '', usuario: '', tipo: '', falhas: '' });
+    const i = $('#at-q'); if (i) i.value = '';
+    filtrarAtiv('tipo', '', true);
 }
 
 // ---- Meus apps: atalhos dos apps web com online/offline, favoritos no topo e links extras ----
@@ -3154,44 +4348,60 @@ let ATALHOS = null, ATALHOS_Q = '';
 const urlLink = u => String(u).replace(/\{host\}/g, location.hostname);
 const urlApp = l => `${l.esquema}://${location.hostname}:${l.porta}`;
 const estadoApp = a => a.online ? ['online', ''] : a.ligado ? ['sem resposta', 'offline'] : ['desligado', 'offline'];
+// icones grandes, como a tela inicial de um celular: clicar abre o app; a estrela fixa no topo
+let ATALHOS_F = '';   // filtro: '' todos, 'on' online, 'fav' favoritos
+const hostLink = u => { try { return new URL(urlLink(u)).host; } catch { return urlLink(u); } };
+const estrelaAtalho = (chave, nome) => {
+    const fav = ATALHOS.favoritos.includes(chave);
+    return `<button class="ma-estrela${fav ? ' on' : ''}" onclick="favoritar(${q(chave)})" title="${fav ? 'Tirar dos favoritos' : 'Favoritar (fica no topo)'}" aria-label="${fav ? 'Tirar dos favoritos' : 'Favoritar'}: ${esc(nome)}" aria-pressed="${fav}">${fav ? '★' : '☆'}</button>`;
+};
 const cardAtalho = a => {
-    const fav = ATALHOS.favoritos.includes(a.chave), [txt, cls] = estadoApp(a);
-    return `<div class="card app-mini atalho">
-        <div class="topo"><h3 title="${esc(a.nome)}">${esc(a.nome)}</h3><span class="status-pill ${cls}" title="${a.ligado && !a.online ? 'Ligado, mas a porta não respondeu' : ''}">${txt}</span></div>
-        <div class="mu linha1">${a.tipo === 'container' ? 'container' : 'app do sistema'} · ${a.links.map(l => ':' + l.porta).join(' ')}</div>
-        <div class="acoes">
-            ${a.links.map(l => `<a class="btn ${a.online ? 'p' : ''}" href="${esc(urlApp(l))}" target="_blank" rel="noopener">Abrir${a.links.length > 1 ? ' :' + l.porta : ''}</a>`).join('')}
-            <button class="btn estrela ${fav ? 'on' : ''}" onclick="favoritar(${q(a.chave)})" title="${fav ? 'Tirar dos favoritos' : 'Favoritar (fica no topo)'}">${fav ? '★' : '☆'}</button>
-        </div>
+    const [txt, cls] = estadoApp(a), nome = tituloApp(a), l0 = a.links[0];
+    const estado = a.online ? 'on' : a.ligado ? 'alerta' : 'off';
+    return `<div class="ma-tile est-${estado}">
+        <a class="ma-abrir" href="${esc(urlApp(l0))}" target="_blank" rel="noopener" title="Abrir ${esc(rotuloApp(a))} (${esc(urlApp(l0))})${a.ligado && !a.online ? ' · ligado, mas a porta não respondeu' : ''}">
+            <span class="ma-ic">${iconeApp(a.icone, a.tipo === 'container' ? '📦' : '⚙️')}<i class="ma-ponto" aria-hidden="true"></i></span>
+            <b class="ma-nome">${esc(nome)}</b>
+            <span class="ma-estado ${cls}">${txt}</span>
+        </a>
+        ${a.links.length > 1 ? `<div class="ma-portas">${a.links.map(l => `<a class="cnt-porta" href="${esc(urlApp(l))}" target="_blank" rel="noopener" title="Abrir ${esc(urlApp(l))}">:${esc(l.porta)}</a>`).join('')}</div>` : ''}
+        ${a.ligado ? `<div class="ma-mem">${barraMem([a.chave])}</div>` : ''}
+        ${estrelaAtalho(a.chave, nome)}
     </div>`;
 };
 const cardLink = l => {
-    const chave = 'l:' + l.id, fav = ATALHOS.favoritos.includes(chave);
-    return `<div class="card app-mini atalho">
-        <div class="topo"><h3 title="${esc(l.nome)}">${esc(l.nome)}</h3><span class="tag" style="margin:0;">link</span></div>
-        <div class="mu linha1" title="${esc(urlLink(l.url))}">${esc(l.desc || urlLink(l.url))}</div>
-        <div class="acoes">
-            <a class="btn p" href="${esc(urlLink(l.url))}" target="_blank" rel="noopener">Abrir</a>
-            <button class="btn estrela ${fav ? 'on' : ''}" onclick="favoritar(${q(chave)})" title="${fav ? 'Tirar dos favoritos' : 'Favoritar (fica no topo)'}">${fav ? '★' : '☆'}</button>
-            ${pode('atalhos.gerenciar') ? `<button class="btn d" onclick="removerLink(${q(l.id)}, ${q(l.nome)})">Remover</button>` : ''}
-        </div>
+    const chave = 'l:' + l.id;
+    return `<div class="ma-tile ma-link">
+        <a class="ma-abrir" href="${esc(urlLink(l.url))}" target="_blank" rel="noopener" title="${esc(l.desc ? l.desc + ' · ' : '')}${esc(urlLink(l.url))}">
+            <span class="ma-ic"><span class="app-ic app-sem-logo ma-link-ic">${svgTar('<path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/>')}</span></span>
+            <b class="ma-nome">${esc(l.nome)}</b>
+            <span class="ma-estado">${esc(l.desc || hostLink(l.url))}</span>
+        </a>
+        ${estrelaAtalho(chave, l.nome)}
+        ${pode('atalhos.gerenciar') ? `<button class="ma-remover" onclick="removerLink(${q(l.id)}, ${q(l.nome)})" title="Remover este link" aria-label="Remover o link ${esc(l.nome)}">✕</button>` : ''}
     </div>`;
 };
+function filtrarAtalhos(f) { ATALHOS_F = f; desenharAtalhos(); }
 function desenharAtalhos() {
     const el = $('#ma-lista'); if (!el || !ATALHOS) return;
     const termo = ATALHOS_Q.trim().toLowerCase();
     const bate = (...t) => !termo || t.join(' ').toLowerCase().includes(termo);
-    const itens = [
-        ...ATALHOS.apps.filter(a => bate(a.nome, a.links.map(l => l.porta).join(' '))).map(a => ({ chave: a.chave, html: cardAtalho(a), on: a.online })),
-        ...ATALHOS.links.filter(l => bate(l.nome, l.desc, l.url)).map(l => ({ chave: 'l:' + l.id, html: cardLink(l), on: true }))
+    const fav = k => ATALHOS.favoritos.includes(k);
+    const todos = [
+        ...ATALHOS.apps.map(a => ({ chave: a.chave, app: true, on: a.online, ok: bate(a.nome, a.titulo, a.links.map(l => l.porta).join(' ')), html: () => cardAtalho(a) })),
+        ...ATALHOS.links.map(l => ({ chave: 'l:' + l.id, app: false, on: true, ok: bate(l.nome, l.desc, l.url), html: () => cardLink(l) }))
     ];
-    const favs = itens.filter(i => ATALHOS.favoritos.includes(i.chave)), resto = itens.filter(i => !ATALHOS.favoritos.includes(i.chave));
-    const online = ATALHOS.apps.filter(a => a.online).length;
-    $('#ma-n').textContent = `${online} de ${ATALHOS.apps.length} app${ATALHOS.apps.length === 1 ? '' : 's'} online`;
-    el.innerHTML = (favs.length ? `<div class="sec">★ Favoritos</div><div class="grid apps-grid">${favs.map(i => i.html).join('')}</div>` : '')
-        + (resto.length ? `${favs.length ? '<div class="sec">Todos</div>' : ''}<div class="grid apps-grid">${resto.map(i => i.html).join('')}</div>` : '')
-        + (!itens.length ? `<div class="mu" style="padding:8px 0;">${termo ? 'Nenhum app corresponde ao filtro.' : 'Nenhum app com página web ainda. Apps da Loja e Projetos com porta aparecem aqui.'}</div>` : '')
-        + (!ATALHOS.docker ? '<div class="mu" style="margin-top:10px;">O Docker está parado: os containers não aparecem agora.</div>' : '');
+    const n = { '': todos.length, on: ATALHOS.apps.filter(a => a.online).length, fav: todos.filter(i => fav(i.chave)).length };
+    document.querySelectorAll('#ma-filtros [data-f]').forEach(b => { b.classList.toggle('on', b.dataset.f === ATALHOS_F); b.setAttribute('aria-selected', b.dataset.f === ATALHOS_F); b.lastElementChild.textContent = n[b.dataset.f]; });
+    const itens = todos.filter(i => i.ok && (!ATALHOS_F || (ATALHOS_F === 'on' ? i.app && i.on : fav(i.chave))));
+    const online = n.on, total = ATALHOS.apps.length;
+    $('#ma-n').innerHTML = total ? `<span class="pulso${online ? '' : ' parado'}"></span>${online} de ${total} app${total === 1 ? '' : 's'} online` : '';
+    const grade = (titulo, l) => l.length ? `<div class="ma-sec">${titulo} <span>${l.length}</span></div><div class="ma-grade">${l.map(i => i.html()).join('')}</div>` : '';
+    const favs = itens.filter(i => fav(i.chave)), resto = itens.filter(i => !fav(i.chave));
+    const html = grade('★ Favoritos', favs) + grade(favs.length ? 'Outros apps' : 'Apps', resto.filter(i => i.app)) + grade('Links', resto.filter(i => !i.app))
+        + (!itens.length ? `<div class="cnt-vazio">${svgTar(ICONES_INI.atalhos)}<b>${termo || ATALHOS_F ? 'Nada encontrado' : 'Nenhum app com página web ainda'}</b><span class="mu">${termo || ATALHOS_F ? 'Tente outra busca ou outro filtro.' : 'Apps da Loja e projetos com porta aparecem aqui sozinhos.'}</span>${termo || ATALHOS_F ? `<button class="btn" onclick="ATALHOS_Q='';ATALHOS_F='';$('#ma-f').value='';desenharAtalhos()">Limpar filtros</button>` : ''}</div>` : '')
+        + (!ATALHOS.docker ? '<div class="ma-aviso">O Docker está parado: os containers não aparecem agora.</div>' : '');
+    if (el.htmlAtual !== html) el.innerHTML = el.htmlAtual = html;   // a cada 15 s: so redesenha se mudou
 }
 async function favoritar(chave) {
     const l = ATALHOS.favoritos.includes(chave) ? ATALHOS.favoritos.filter(k => k !== chave) : [...ATALHOS.favoritos, chave];
@@ -3223,79 +4433,107 @@ Object.assign(V, {
         const r = await api('/api/atalhos');
         ATALHOS = r;
         if (!$('#atalhos')) {
+            const filtros = [['', 'Todos'], ['on', 'Online'], ['fav', '★ Favoritos']];
             $('#m').innerHTML = `
-                <div id="atalhos" class="card" style="min-width:0;">
-                    <div class="secao-topo"><h3>Meus apps</h3>
-                        <div class="filtro-bar"><input id="ma-f" placeholder="Filtrar por nome ou porta..." value="${esc(ATALHOS_Q)}" autocomplete="off" oninput="ATALHOS_Q=this.value;desenharAtalhos()"></div>
-                        <span class="mu" id="ma-n"></span>
-                        ${pode('atalhos.gerenciar') ? '<button class="btn" style="margin:0;" onclick="modalLink()">Adicionar link</button>' : ''}
+                <div id="atalhos" class="card tar ma">
+                    <div class="tar-topo">
+                        <span class="sis-ico" style="--h:140">${svgTar(ICONES_INI.atalhos)}</span>
+                        <div class="tar-tit"><h3>Meus apps</h3><span class="mu">Os apps com página web deste servidor: clique no ícone para abrir. A ☆ fixa o app no topo.</span></div>
+                        <span class="proc-vivo ma-n" id="ma-n"></span>
+                        ${pode('atalhos.gerenciar') ? '<div class="cnt-topo-acoes"><button class="btn" onclick="modalLink()" title="Atalho para algo que não é um app do NervOS (roteador, impressora...)">＋ Adicionar link</button></div>' : ''}
                     </div>
-                    <div id="ma-lista"></div>
+                    <div class="tar-bar">
+                        <div class="tar-filtros" id="ma-filtros" role="tablist">${filtros.map(([v, t]) => `<button class="tar-filtro${ATALHOS_F === v ? ' on' : ''}" data-f="${v}" role="tab" onclick="filtrarAtalhos('${v}')">${t} <span></span></button>`).join('')}</div>
+                        <label class="proc-busca tar-busca"><span aria-hidden="true">⌕</span><input id="ma-f" type="search" placeholder="Buscar app ou porta" value="${esc(ATALHOS_Q)}" autocomplete="off" oninput="ATALHOS_Q=this.value;desenharAtalhos()"></label>
+                    </div>
+                    <div id="ma-lista" class="ma-lista"></div>
                 </div>`;
         }
         desenharAtalhos();
     },
     async terminal() { await abaTerminal(); },
+    async sistema() { await abaSistema(); },
     async graficos() {
         if (!$('#graf')) {
+            const caixa = id => `<div id="${id}" class="g-caixa"></div>`;
+            const abas = [['mem', 'Memória'], ['cpu', 'CPU'], ['rede', 'Rede']].map(([k, n]) => `<button class="usr-aba" data-k="${k}" role="tab" onclick="GRAF.pesa='${k}';desenharPesa()">${n}</button>`).join('');
             $('#m').innerHTML = `
-                <div id="graf" style="display:grid;gap:18px;">
-                    <div class="card" style="min-width:0;">
-                        <div class="secao-topo"><h3>Gráficos</h3>
-                            <div class="g-periodo"><button class="btn" data-p="24h" onclick="GRAF.periodo='24h';carregarGraficos()">Últimas 24 h</button><button class="btn" data-p="7d" onclick="GRAF.periodo='7d';carregarGraficos()">Últimos 7 dias</button></div>
-                            <span class="mu">atualiza a cada minuto</span>
+                <div id="graf" class="graf">
+                    <div class="card graf-cab">
+                        <div class="tar-topo">
+                            <div class="tar-tit"><h3>Gráficos</h3><span class="proc-vivo"><span class="pulso"></span>uso do servidor e dos apps · a rede atualiza a cada 5 s</span></div>
+                            <div class="usr-abas g-periodo" role="tablist"><button class="usr-aba" data-p="24h" role="tab" onclick="periodoGraf('24h')">Últimas 24 h</button><button class="usr-aba" data-p="7d" role="tab" onclick="periodoGraf('7d')">Últimos 7 dias</button></div>
                         </div>
-                        <h4 class="g-titulo">CPU e memória do servidor</h4><div id="g-sis" class="g-caixa"></div>
+                        <div class="graf-resumo" id="g-resumo"></div>
                     </div>
-                    <div class="card" style="min-width:0;"><h4 class="g-titulo" style="margin-top:0;">Uso dos discos</h4><div id="g-disco" class="g-caixa"></div></div>
-                    <div class="card" style="min-width:0;">
-                        <h4 class="g-titulo" style="margin-top:0;">Quem está pesando <span class="mu">média no período</span></h4>
-                        <div class="g-duas">
-                            <div><div class="mu g-sub">Memória</div><div id="g-top-mem"></div></div>
-                            <div><div class="mu g-sub">CPU (% da máquina)</div><div id="g-top-cpu"></div></div>
-                        </div>
-                        <h4 class="g-titulo" id="g-mem-t">Memória por app</h4><div id="g-mem" class="g-caixa"></div>
+                    <div class="graf-duas">
+                        ${cardSis('cpu', 'CPU e memória', caixa('g-sis'))}
+                        ${cardSis('rede', 'Rede do servidor', `${caixa('g-rede')}<h4 class="g-titulo">Placas de rede <span class="mu">agora</span></h4><div id="g-placas" class="g-placas"><div class="mu">Lendo…</div></div>`)}
                     </div>
+                    ${cardSis('disco', 'Uso dos discos', caixa('g-disco'))}
+                    ${cardSis('apps', 'Quem está pesando', `<div class="g-pesa-cab"><div class="usr-abas g-pesa-abas" role="tablist">${abas}</div><span class="mu">média no período</span></div>
+                        <div id="g-top"></div><div id="g-nota"></div><h4 class="g-titulo" id="g-app-t"></h4>${caixa('g-app')}`)}
                 </div>`;
-            timer = setInterval(carregarGraficos, 60000);   // o ir() limpa este timer ao trocar de aba
+            GRAF.tique = 0;
+            // rede a cada 5 s e o historico a cada minuto; o ir() limpa este timer ao trocar de aba
+            timer = setInterval(() => { redeAgora(); if (++GRAF.tique % 12 === 0) carregarGraficos(); }, 5000);
+            redeAgora();
         }
         await carregarGraficos();
     },
     async tarefas() {
         TAREFAS = await api('/api/tarefas');
+        const filtros = [['todas', 'Todas'], ['ativas', 'Ativas'], ['pausadas', 'Pausadas'], ['falhas', 'Com falha']];
+        // resumo, linha do tempo das proximas 24 h e os cartoes das tarefas (filtro e busca sem buscar de novo no servidor)
         $('#m').innerHTML = `
-            <div class="card" style="min-width:0;">
-                <div class="secao-topo"><h3>Tarefas agendadas</h3><span class="mu" style="flex:1;">Ligar, desligar ou reiniciar apps, o NervOS e o servidor, e fazer backups em horários fixos.</span><button class="btn p" style="margin:0;" onclick="modalTarefa()">Nova tarefa</button></div>
-                ${TAREFAS.length ? `<div class="tabela-wrap"><table class="tabela tarefas">
-                    <thead><tr><th>Ativa</th><th>Tarefa</th><th>Quando</th><th>Próxima</th><th>Última execução</th><th></th></tr></thead>
-                    <tbody>${TAREFAS.map(t => `
-                        <tr class="${t.ativa ? '' : 'inativa'}">
-                            <td><input type="checkbox" class="interruptor" ${t.ativa ? 'checked' : ''} onchange="alternarTarefa(${q(t.id)}, this.checked)" title="Ativar/desativar"></td>
-                            <td><b>${esc(t.nome)}</b>${t.nome !== t.descricao ? `<div class="mu">${esc(t.descricao)}</div>` : ''}</td>
-                            <td>${esc(diasTexto(t.dias))}<div class="mu">às ${esc(t.hora)}</div></td>
-                            <td class="mu">${t.proxima ? esc(fmtHora(t.proxima, true)) : '—'}</td>
-                            <td>${t.rodando ? '<span class="rodando-txt">⏳ rodando…</span>' : t.ultima ? `<span class="${t.ultima.ok ? 'ok-txt' : 'erro-txt'}">${t.ultima.ok ? '✔ ok' : '✖ falhou'}</span><div class="mu" title="${esc(t.ultima.msg)}">${esc(fmtHora(t.ultima.em, true))}${t.ultima.ok && t.ultima.msg === 'ok' ? '' : ' · ' + esc(String(t.ultima.msg).slice(0, 90))}</div>` : '<span class="mu">nunca</span>'}</td>
-                            <td class="acao">${t.rodando ? '' : `<button class="btn" onclick="executarTarefa(${q(t.id)}, this)">Executar agora</button>`}${t.alvo.tipo === 'windows' ? '<button class="btn" onclick="cancelarWindows(this)" title="Cancela um reinício/desligamento do servidor que já está na contagem de 60 s">Cancelar</button>' : ''}<button class="btn" onclick="modalTarefa(${q(t.id)})">Editar</button><button class="btn d" onclick="excluirTarefa(${q(t.id)})">Excluir</button></td>
-                        </tr>`).join('')}</tbody></table></div>`
-                : '<div class="mu" style="padding:8px 0;">Nenhuma tarefa ainda. Exemplo: reiniciar um container todo dia às 05:00.</div>'}
+            <div class="card tar" id="tar">
+                <div class="tar-topo">
+                    <div class="tar-tit"><h3>Tarefas agendadas</h3><span class="mu">Ligar, desligar ou reiniciar apps, o NervOS e o servidor, e fazer backups em horários fixos.</span></div>
+                    <button class="btn p" onclick="modalTarefa()">＋ Nova tarefa</button>
+                </div>
+                ${TAREFAS.length ? `
+                <div class="tar-resumo" id="tar-resumo"></div>
+                <div class="tar-tempo" id="tar-tempo"></div>
+                <div class="tar-bar">
+                    <div class="tar-filtros" role="tablist">${filtros.map(([k, n]) => `<button class="tar-filtro${TAR_VISTA.filtro === k ? ' on' : ''}" data-f="${k}" onclick="filtrarTarefas('${k}')">${n} <span id="tar-n-${k}"></span></button>`).join('')}</div>
+                    <label class="proc-busca tar-busca"><span aria-hidden="true">⌕</span><input id="tar-q" type="search" placeholder="Buscar tarefa ou app" value="${esc(TAR_VISTA.q)}" oninput="TAR_VISTA.q = this.value; listarTarefas()" autocomplete="off"></label>
+                </div>
+                <div class="tar-grade" id="tar-grade"></div>`
+                : `<div class="tar-vazio">
+                    <div class="tar-vazio-ic">${ICONES_TAREFA.relogio}</div>
+                    <b>Nenhuma tarefa agendada</b>
+                    <span class="mu">Exemplos: reiniciar um container todo dia às 05:00, fazer backup de uma pasta toda noite ou reiniciar o servidor nos domingos.</span>
+                    <button class="btn p" onclick="modalTarefa()">Criar a primeira tarefa</button>
+                </div>`}
             </div>`;
+        desenharTarefas();
+        // os "em 2 h 10 min" andam sozinhos e o resultado das tarefas que o relogio rodou aparece sem recarregar
+        clearInterval(timer);
+        timer = setInterval(async () => { if (document.hidden) return; try { TAREFAS = await api('/api/tarefas'); } catch { } desenharTarefas(); }, 30000);
     },
     async atividades() {
+        ATIV.pag = 1;
+        // feed agrupado por dia, como o historico de um app: resumo, filtros por tipo e "carregar mais"
         $('#m').innerHTML = `
-            <div class="card" style="min-width:0;">
-                <div class="secao-topo"><h3>Atividades</h3>
-                    <div class="filtro-bar">
-                        <input id="at-q" placeholder="Buscar (ex.: crafty, maria, apagou)..." value="${esc(ATIV.q)}" autocomplete="off">
-                        <select id="at-u" onchange="ATIV.usuario=this.value;ATIV.pag=1;carregarAtividades()"><option value="">Todos os usuários</option></select>
-                        <select id="at-tp" onchange="ATIV.tipo=this.value;ATIV.pag=1;carregarAtividades()"><option value="">Todos os tipos</option>${Object.entries(TIPOS_ATIV).map(([k, v]) => `<option value="${k}" ${ATIV.tipo === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
-                    </div>
-                    <span class="mu" id="at-n"></span>
+            <div class="card ativ" id="ativ">
+                <div class="tar-topo">
+                    <div class="tar-tit"><h3>Atividades</h3><span class="mu">Quem fez o quê e quando: logins, apps, arquivos, usuários, tarefas e sistema.</span></div>
+                    <span class="proc-vivo" id="at-vivo"><i class="pulso"></i> ao vivo</span>
                 </div>
-                <div class="tabela-wrap"><table class="tabela atividades"><thead><tr><th class="num">Quando</th><th>Usuário</th><th>Tipo</th><th>O que fez</th></tr></thead><tbody id="at-t"><tr><td colspan="4" class="mu">Carregando...</td></tr></tbody></table></div>
-                <div class="paginacao" id="at-pag"></div>
+                <div class="ativ-resumo" id="at-resumo"></div>
+                <div class="ativ-bar">
+                    <label class="proc-busca ativ-busca"><span aria-hidden="true">⌕</span><input id="at-q" type="search" placeholder="Buscar (ex.: crafty, maria, apagou)" value="${esc(ATIV.q)}" autocomplete="off"></label>
+                    <select id="at-u" onchange="filtrarAtiv('usuario', this.value, true)" aria-label="Usuário"><option value="">Todos os usuários</option></select>
+                    <button class="tar-filtro ativ-sofalhas${ATIV.falhas ? ' on' : ''}" id="at-falhas" onclick="filtrarAtiv('falhas', ATIV.falhas ? '' : '1', true)">⚠ Só falhas</button>
+                    <span class="mu ativ-n" id="at-n"></span>
+                </div>
+                <div class="ativ-tipos" id="at-tipos"></div>
+                <div class="ativ-feed" id="at-t"><div class="mu ativ-vazio">Carregando...</div></div>
+                <div class="ativ-mais" id="at-pag"></div>
             </div>`;
-        $('#at-q').oninput = () => { clearTimeout(ATIV_BUSCA); ATIV_BUSCA = setTimeout(() => { ATIV.q = $('#at-q').value; ATIV.pag = 1; carregarAtividades(); }, 250); };
-        timer = setInterval(() => { if (ATIV.pag === 1 && document.activeElement !== $('#at-q')) carregarAtividades(); }, 10000);
+        $('#at-q').oninput = () => { clearTimeout(ATIV_BUSCA); ATIV_BUSCA = setTimeout(() => { ATIV.q = $('#at-q').value; carregarAtividades(); }, 250); };
+        // so atualiza sozinho enquanto a pessoa esta no topo da lista (sem "carregar mais") e nao esta digitando
+        timer = setInterval(() => { if (ATIV.pag === 1 && !document.hidden && document.activeElement !== $('#at-q')) carregarAtividades(); }, 10000);
         await carregarAtividades();
     }
 });
@@ -3305,7 +4543,9 @@ if (isLoginPage) {
     if (senhaEl) senhaEl.addEventListener('keydown', e => e.key === 'Enter' && entrar());
     const usuarioEl = $('#usuario');
     if (usuarioEl) usuarioEl.addEventListener('keydown', e => e.key === 'Enter' && entrar());
-    if (T) window.location.href = '/painel';
+    // a Nerv e a padrao e tem a propria tela de login; a classica fica aqui para quem escolheu ela
+    if (interfaceEscolhida() === 'nova') window.location.replace(INTERFACES.nova);
+    else if (T) window.location.href = INTERFACES[interfaceEscolhida()];
 }
 
 if (isPainelPage) {

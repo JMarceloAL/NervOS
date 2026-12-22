@@ -54,7 +54,7 @@ const conectar = async (req, socket) => {
   abertos.set(user.usuario, (abertos.get(user.usuario) || 0) + 1);
   atividades.registrar(user.usuario, 'containers', `abriu o terminal do container ${nome}`);
   const dec = new StringDecoder('utf8');   // um caractere acentuado pode vir dividido em dois pedacos
-  fluxo.on('data', d => mandar('saida', dec.write(d)));
+  fluxo.on('data', d => { mandar('saida', dec.write(d)); c.segurar(fluxo); });   // saida enorme: espera o navegador
   fluxo.on('end', () => { mandar('fim', 'O terminal foi encerrado (o shell saiu).'); c.fechar(); });
   fluxo.on('error', () => c.fechar());
   c.on('mensagem', txt => {

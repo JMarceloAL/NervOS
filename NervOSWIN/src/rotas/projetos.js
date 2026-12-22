@@ -1,10 +1,11 @@
 // Meus projetos: apps locais (Node / .exe) e projetos Node em container
 const router = require('express').Router();
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), fsp = fs.promises, path = require('path');
 const config = require('../config');
 const apps = require('../apps');
 const { docker, puxarImagem, traduzirErro, dockerPath } = require('../docker');
 const { criarStore } = require('../store');
+const icones = require('../icones');
 const { exigir, podeApp } = require('../auth');
 const { rota, erro, seguro, ehRaiz, protegido, contemProtegida, semProtegida } = require('../util');
 
@@ -22,23 +23,29 @@ const marcarAuto = (nome, v) => store.atualizar(l => { const i = l.find(p => p.n
 const validarPorta = v => { const n = Number(v); if (!Number.isInteger(n) || n < 1 || n > 65535) throw erro(400, 'Porta inválida (use 1 a 65535)'); return n; };
 
 router.get('/projetos', exigir('projetos.ver'), rota((req, res) => {
-  res.json(store.ler().filter(p => podeApp(req.user, 'projeto', p.nome)).map(p => ({ ...p, status: apps.rodando(p.nome) ? 'running' : 'stopped' })));
+  res.json(store.ler().filter(p => podeApp(req.user, 'projeto', p.nome)).map(p => ({
+    ...p, status: apps.rodando(p.nome) ? 'running' : 'stopped',
+    titulo: icones.titulo(p.tipo === 'docker' ? 'container' : 'projeto', p.nome),
+    icone: icones.de(p.tipo === 'docker' ? 'container' : 'projeto', p.nome, 'node')
+  })));
 }));
 
 // navegador de pastas do modal "Adicionar projeto"
-router.get('/apps', exigir('projetos.gerenciar'), rota((req, res) => {
+router.get('/apps', exigir('projetos.gerenciar'), rota(async (req, res) => {
   const raizes = req.user.pastas;
   if (!req.query.p) return res.json({ caminho: '', pai: null, itens: raizes.map(r => ({ name: r, path: r, isDirectory: true, isExecutable: false })) });
   const dir = seguro(req.query.p, req.user);
   if (!fs.existsSync(dir)) throw erro(404, 'Pasta não encontrada');
   const ignorar = new Set(['node_modules', '$recycle.bin', 'system volume information']);
-  const itens = [], esconder = contemProtegida(dir, req.user);
-  for (const i of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (i.name.startsWith('.') || ignorar.has(i.name.toLowerCase())) continue;
-    if (esconder && protegido(path.join(dir, i.name), req.user)) continue;   // pasta do NervOS: so o Administrador
-    try { if (i.isDirectory()) fs.readdirSync(path.join(dir, i.name)); } catch { continue; }   // pula pastas sem acesso
-    itens.push({ name: i.name, path: path.join(dir, i.name), isDirectory: i.isDirectory(), isExecutable: !i.isDirectory() && ['.exe', '.js'].includes(path.extname(i.name).toLowerCase()) });
-  }
+  const esconder = contemProtegida(dir, req.user);
+  const itens = (await Promise.all((await fsp.readdir(dir, { withFileTypes: true })).map(async i => {
+    if (i.name.startsWith('.') || ignorar.has(i.name.toLowerCase())) return null;
+    const f = path.join(dir, i.name);
+    if (esconder && protegido(f, req.user)) return null;   // pasta do NervOS: so o Administrador
+    // pula pastas sem acesso: so abrir basta (ler a lista inteira de cada uma era lento em pastas como C:\Windows)
+    if (i.isDirectory()) { try { await (await fsp.opendir(f)).close(); } catch { return null; } }
+    return { name: i.name, path: f, isDirectory: i.isDirectory(), isExecutable: !i.isDirectory() && ['.exe', '.js'].includes(path.extname(i.name).toLowerCase()) };
+  }))).filter(Boolean);
   itens.sort((x, y) => Number(y.isDirectory) - Number(x.isDirectory) || x.name.localeCompare(y.name));
   res.json({ caminho: dir, pai: ehRaiz(dir, raizes) ? '' : path.dirname(dir), itens });
 }));
@@ -49,6 +56,8 @@ router.post('/projetos', exigir('projetos.gerenciar'), rota(async (req, res) => 
   if (!NOME.test(nome || '')) throw erro(400, 'Nome: minúsculas, números e hífen');
   const porta = validarPorta(req.body.porta);
   const dir = semProtegida(seguro(pasta, req.user), req.user);   // o container nao pode montar a pasta do NervOS
+  // um app local com o mesmo nome sumiria da lista e continuaria rodando sem controle
+  if (store.ler().some(p => p.nome === nome && p.tipo === 'local')) throw erro(409, `Já existe um app local "${nome}". Escolha outro nome.`);
   if (!externo) {
     try {
       await puxarImagem(`node:${node}`);
@@ -123,15 +132,33 @@ router.put('/projetos/:nome', exigir('projetos.gerenciar'), rota((req, res) => {
   }
   const mudou = arquivo !== atual.arquivo || porta !== atual.porta;
   const estavaRodando = apps.rodando(atual.nome);
-  const item = store.atualizar(l => Object.assign(l.find(p => p.nome === atual.nome), { porta, arquivo, pasta, comando }));
+  const item = store.atualizar(l => { const p = l.find(x => x.nome === atual.nome); if (!p) throw erro(404, 'Projeto não encontrado'); return Object.assign(p, { porta, arquivo, pasta, comando }); });
   if (mudou && estavaRodando) apps.reiniciar(item.nome, cfgDe(item));   // aplica na hora
   req.atividade('projetos', `editou o projeto ${item.nome} (porta ${porta})`);
   res.json({ ok: true, reiniciado: mudou && estavaRodando });
 }));
 
+router.put('/projetos/:nome/icone', exigir('projetos.gerenciar'), rota((req, res) => {
+  const p = buscarDo(req, req.params.nome);
+  if (p.tipo !== 'local') throw erro(400, 'Troque o ícone desse projeto na aba Containers');
+  icones.definir('projeto', p.nome, req.body);
+  req.atividade('projetos', `trocou o ícone do projeto ${p.nome}`);
+  res.json({ ok: true });
+}));
+
+// nome exibido no card (o nome do projeto, usado nas tarefas e permissoes, nao muda)
+router.put('/projetos/:nome/nome', exigir('projetos.gerenciar'), rota((req, res) => {
+  const p = buscarDo(req, req.params.nome);
+  if (p.tipo !== 'local') throw erro(400, 'Troque o nome desse projeto na aba Containers');
+  const titulo = icones.definirTitulo('projeto', p.nome, (req.body || {}).titulo);
+  req.atividade('projetos', titulo ? `mudou o nome no card do projeto ${p.nome} para "${titulo}"` : `voltou o card do projeto ${p.nome} ao nome original`);
+  res.json({ ok: true, titulo });
+}));
+
 router.delete('/projetos/:nome', exigir('projetos.gerenciar'), rota((req, res) => {
   buscarDo(req, req.params.nome);
   apps.parar(req.params.nome);
+  icones.esquecer('projeto', req.params.nome);
   req.atividade('projetos', `removeu o projeto ${req.params.nome}`);
   store.atualizar(l => { const i = l.findIndex(p => p.nome === req.params.nome); if (i >= 0) l.splice(i, 1); });
   res.json({ ok: true });

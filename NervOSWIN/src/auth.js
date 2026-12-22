@@ -179,33 +179,57 @@ const autenticar = (req, res, next) => {
 const exigir = (...perms) => (req, res, next) =>
   perms.some(p => req.user.permissoes.has(p)) ? next() : res.status(403).json({ erro: 'Seu perfil não tem permissão para isso' });
 
-// ---- protecao contra tentativa de senha: 5 erros seguidos bloqueiam o IP por 1 min (dobrando ate 15 min) ----
-const tentativas = new Map();   // ip -> { falhas, ate }
-const bloqueadoAte = ip => { const t = tentativas.get(ip); return t && t.ate > Date.now() ? t.ate : 0; };
-const registrarFalha = ip => {
-  const t = tentativas.get(ip) || { falhas: 0, ate: 0 };
-  t.falhas++;
-  if (t.falhas >= 5) t.ate = Date.now() + Math.min(15 * 60, 60 * 2 ** (t.falhas - 5)) * 1000;
-  tentativas.set(ip, t);
+// ---- protecao contra tentativa de senha: 5 erros seguidos bloqueiam por 1 min (dobrando ate 15 min).
+// Login: por IP. Senha pedida de novo com a sessao aberta (terminal do Windows, trocar a propria senha): por conta,
+// somando todas as conexoes e aparelhos (abrir outra conexao nao ganha tentativas novas) ----
+const ESQUECER_FALHAS = 30 * 60 * 1000;   // sem errar ha 30 min: a contagem zera
+const criarBloqueio = () => {
+  const m = new Map();   // chave -> { falhas, ate, em }
+  return {
+    ate: k => { const t = m.get(k); return t && t.ate > Date.now() ? t.ate : 0; },
+    falhou: k => {
+      const agora = Date.now(), v = m.get(k), t = v && agora - v.em < ESQUECER_FALHAS ? v : { falhas: 0, ate: 0 };
+      t.falhas++; t.em = agora;
+      if (t.falhas >= 5) t.ate = agora + Math.min(15 * 60, 60 * 2 ** (t.falhas - 5)) * 1000;
+      m.set(k, t);
+    },
+    acertou: k => m.delete(k),
+    limpar: () => { const agora = Date.now(); for (const [k, t] of m) if (t.ate < agora && agora - t.em > ESQUECER_FALHAS) m.delete(k); }
+  };
 };
+const porIp = criarBloqueio(), porConta = criarBloqueio();
+setInterval(() => { porIp.limpar(); porConta.limpar(); }, 10 * 60 * 1000).unref();
+const msgBloqueio = ate => `Muitas tentativas. Tente de novo em ${Math.ceil((ate - Date.now()) / 1000)} s`;
+// usuario que nao existe confere esta senha falsa: o tempo de resposta nao revela quais usuarios existem
+const HASH_FALSO = hashSenha(crypto.randomBytes(16).toString('hex'));
 
 const login = (usuario, senha, req) => {
-  const ip = ipDe(req), ate = bloqueadoAte(ip);
-  if (ate) throw erro(429, `Muitas tentativas. Tente de novo em ${Math.ceil((ate - Date.now()) / 1000)} s`);
+  const ip = ipDe(req), ate = porIp.ate(ip);
+  if (ate) throw erro(429, msgBloqueio(ate));
   const nome = String(usuario || '').trim().toLowerCase();
   const u = store.ler().usuarios.find(x => x.usuario === nome);
-  if (!u || !conferirSenha(senha, u.hash) || !u.ativo) {
-    registrarFalha(ip);
-    throw erro(401, u && !u.ativo && conferirSenha(senha, u.hash) ? 'Usuário desativado' : 'Usuário ou senha incorretos');
+  const senhaOk = conferirSenha(senha, u ? u.hash : HASH_FALSO) && !!u;
+  if (!senhaOk || !u.ativo) {
+    porIp.falhou(ip);
+    throw erro(401, senhaOk ? 'Usuário desativado' : 'Usuário ou senha incorretos');
   }
-  tentativas.delete(ip);
+  porIp.acertou(ip);
   store.atualizar(d => { const x = d.usuarios.find(y => y.usuario === nome); if (x) x.ultimoAcesso = new Date().toISOString(); });
   return novaSessao(nome, req);
 };
 const logout = token => { sessoes.delete(hashToken(token)); salvarLogo(); };
+// confirma a senha de quem ja esta logado; erros seguidos bloqueiam a conta (lanca 429 enquanto bloqueada)
+const confirmarSenha = (usuario, senha) => {
+  const ate = porConta.ate(usuario);
+  if (ate) throw erro(429, msgBloqueio(ate));
+  const u = store.ler().usuarios.find(x => x.usuario === usuario);
+  if (u && conferirSenha(String(senha ?? ''), u.hash)) { porConta.acertou(usuario); return true; }
+  porConta.falhou(usuario);
+  return false;
+};
 
 module.exports = {
-  PERMISSOES, IDS, ADMIN, store, hashSenha, conferirSenha, validarSenha, ipDe,
+  PERMISSOES, IDS, ADMIN, store, hashSenha, conferirSenha, confirmarSenha, validarSenha, ipDe,
   autenticar, exigir, login, logout, encerrarSessoes, encerrarSessao, listarSessoes, contarSessoes,
   usuarioDoToken, usuarioPorNome, permissoesDo, salvarSessoes, acessoDo, appsDo, podeApp
 };

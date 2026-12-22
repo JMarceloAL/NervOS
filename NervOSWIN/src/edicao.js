@@ -44,7 +44,7 @@ const descrever = (info, padrao) => {
   return {
     nome: info.Name.replace(/^\//, ''), imagem: info.Config.Image, rodando: !!info.State.Running,
     rede: info.HostConfig.NetworkMode === 'host' ? 'host' : null,
-    compose: rotulos['com.docker.compose.project'] || '', projeto: rotulos['painel.projeto'] === '1',
+    app: rotulos['painel.app'] || '', compose: rotulos['com.docker.compose.project'] || '', projeto: rotulos['painel.projeto'] === '1',
     portas, env, volumes
   };
 };

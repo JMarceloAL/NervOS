@@ -49,19 +49,19 @@ router.get('/catalogo', exigir('loja.instalar'), rota(async (req, res) => {
 // seletor de pasta dos volumes na instalacao: so pastas, dentro das liberadas para o perfil
 // (quem instala apps pode nao ter a permissao de ver arquivos, por isso uma rota propria)
 const OCULTAS = new Set(['$recycle.bin', 'system volume information']);
-router.get('/loja/pastas', exigir('loja.instalar'), rota((req, res) => {
+router.get('/loja/pastas', exigir('loja.instalar'), rota(async (req, res) => {
   const raizes = req.user.pastas;
   if (!req.query.p) return res.json({ caminho: '', pai: null, raiz: '', podeUsar: false, itens: raizes.map(r => ({ nome: r, caminho: r, pasta: true, disco: discos.ehDisco(r) })) });
   const d = seguro(req.query.p, req.user);
   if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw erro(404, 'Pasta não encontrada');
   const itens = [], esconder = contemProtegida(d, req.user);
-  for (const n of fs.readdirSync(d)) {
+  await Promise.all((await fs.promises.readdir(d)).map(async n => {
     try {
       const f = path.join(d, n);
-      if (OCULTAS.has(n.toLowerCase()) || (esconder && protegido(f, req.user)) || naLixeira(f) || !fs.statSync(f).isDirectory()) continue;
+      if (OCULTAS.has(n.toLowerCase()) || (esconder && protegido(f, req.user)) || naLixeira(f) || !(await fs.promises.stat(f)).isDirectory()) return;
       itens.push({ nome: n, caminho: f, pasta: true });
     } catch { }
-  }
+  }));
   const raiz = raizes.filter(b => dentroDe(d, b)).sort((a, b) => b.length - a.length)[0] || '';
   // podeUsar: a instalacao recusa montar uma pasta que contenha a do NervOS
   res.json({ caminho: d, pai: ehRaiz(d, raizes) ? '' : path.dirname(d), raiz, podeUsar: !contemProtegida(d, req.user), itens: itens.sort((a, b) => a.nome.localeCompare(b.nome)) });
@@ -81,6 +81,8 @@ setInterval(() => { for (const [id, j] of jobs) if (j.fim && Date.now() - j.fim 
 const montar = (a, body, user) => {
   const nome = String(body.nome || a.id).trim();
   if (!NOME_CONTAINER.test(nome)) throw erro(400, 'Nome do container: letras, números, ponto, hífen ou _ (começando com letra ou número)');
+  // privilegiado ou na rede do host o container alcanca o servidor inteiro (inclusive a pasta do NervOS)
+  if ((a.privilegiado || a.rede === 'host') && !ehAdmin(user)) throw erro(403, `Só o Administrador pode instalar este app: ele pede ${a.privilegiado ? 'modo privilegiado' : 'a rede do host'}, que dá acesso a todo o servidor`);
   if (a.privilegiado && !body.confirmarPrivilegiado) throw erro(400, 'Este app pede modo privilegiado: confirme para instalar');
 
   const hostRede = a.rede === 'host';
@@ -219,7 +221,7 @@ router.get('/instalados-antes', exigir('loja.instalar'), rota(async (req, res) =
       origem: 'memoria', nome: e.nome, imagem: e.imagem, app: app ? app.nome : '', chave: app ? app.chave : '', logo: app ? app.logo : '',
       compose: e.compose, ligado: e.ligado, lembradoEm: e.lembradoEm, portas: a.portas, volumes: a.volumes, redeHost: a.redeHost,
       pastas: a.pastas.map(p => ({ ...p, existe: fs.existsSync(p.pasta) })), especiais: a.especiais, privilegiado: a.privilegiado,
-      reinstalavel: atualizavel(e.imagem), soAdmin: a.especiais.length > 0
+      reinstalavel: atualizavel(e.imagem), soAdmin: a.especiais.length > 0 || a.privilegiado || a.redeHost
     };
   });
   // instalados pela Loja antes desta memoria existir: so o app e o nome (a configuracao escolhida nao foi guardada)
@@ -237,7 +239,8 @@ router.post('/instalados-antes/:nome/reinstalar', exigir('loja.instalar'), rota(
   if (!podeApp(req.user, 'container', nome)) throw erro(403, 'Seu perfil não tem acesso a este container');
   if (!atualizavel(e.imagem)) throw erro(400, 'Este container usava uma imagem sem nome e versão: não dá para baixar de novo');
   const a = analisar(e);
-  if (a.especiais.length && !ehAdmin(req.user)) throw erro(403, `Só o Administrador pode reinstalar este container: ele usa ${a.especiais.join(', ')}`);
+  const especiais = [...a.especiais, ...(a.privilegiado ? ['modo privilegiado'] : []), ...(a.redeHost ? ['rede do host'] : [])];
+  if (especiais.length && !ehAdmin(req.user)) throw erro(403, `Só o Administrador pode reinstalar este container: ele usa ${especiais.join(', ')}`);
   if (a.privilegiado && !req.body.confirmarPrivilegiado) throw erro(400, 'Este container usava modo privilegiado: confirme para reinstalar');
   for (const p of a.pastas) {
     const ok = semProtegida(seguro(p.pasta, req.user), req.user);   // mesmas regras da instalacao pela Loja

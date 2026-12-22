@@ -6,20 +6,17 @@ const ehWindows = process.platform === 'win32';
 const mesmo = (a, b) => path.relative(path.resolve(a), path.resolve(b)) === '';   // no Windows nao diferencia maiusculas
 
 // raizes dos discos, ex.: ['C:\\', 'D:\\']; DISCOS=... (separado por ;) substitui a deteccao
-let cacheLista = { t: 0, l: [] };
-const listar = () => {
-  if (Date.now() - cacheLista.t < 30000) return cacheLista.l;
-  let l;
-  if (process.env.DISCOS) l = process.env.DISCOS.split(';').map(s => s.trim()).filter(Boolean).map(p => path.resolve(p));
-  else if (ehWindows) l = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(x => `${x}:\\`).filter(r => { try { fs.accessSync(r); return true; } catch { return false; } });
-  else l = ['/'];
-  cacheLista = { t: Date.now(), l };
-  return l;
-};
+// A lista e atualizada a cada 30 s em segundo plano: conferir C: a Z: na hora podia travar o painel por segundos
+// (ex.: unidade de rede desconectada). So a primeira vez, ao abrir o NervOS, confere na hora.
+const LETRAS = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(x => `${x}:\\`);
+const fixa = () => process.env.DISCOS ? process.env.DISCOS.split(';').map(s => s.trim()).filter(Boolean).map(p => path.resolve(p)) : ehWindows ? null : ['/'];
+let cacheLista = null;
+const listar = () => cacheLista || (cacheLista = fixa() || LETRAS.filter(r => { try { fs.accessSync(r); return true; } catch { return false; } }));
 
 // uso e rotulo coletados em segundo plano (no Windows a coleta e lenta)
 let uso = [], rotulos = {};
 const lento = (fn, ms) => { let ocupado = false; const rodar = async () => { if (ocupado) return; ocupado = true; try { await fn(); } catch { } ocupado = false; }; rodar(); setInterval(rodar, ms).unref(); };
+lento(async () => { cacheLista = fixa() || (await Promise.all(LETRAS.map(r => fs.promises.access(r).then(() => r, () => null)))).filter(Boolean); }, 30000);
 lento(async () => {
   uso = (await si.fsSize()).map(d => ({ ponto: d.mount, raiz: ehWindows ? d.mount.replace(/[\\/]*$/, '\\') : d.mount, usado: d.used, total: d.size, tipo: d.type }));
 }, 30000);

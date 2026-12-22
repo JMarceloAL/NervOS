@@ -30,17 +30,31 @@ const aceitar = (req, socket) => {
   const ws = new EventEmitter();
   let buf = Buffer.alloc(0), partes = [], tamPartes = 0, fechado = false;
   const terminar = () => { if (fechado) return; fechado = true; ws.emit('fechar'); };
-  ws.enviar = txt => { if (!fechado && socket.writable) socket.write(quadro(1, Buffer.from(String(txt), 'utf8'))); };
+  // retorna false se o navegador nao esta dando conta de receber: quem envia pausa ate o evento 'drain'
+  ws.enviar = txt => (fechado || !socket.writable) ? true : socket.write(quadro(1, Buffer.from(String(txt), 'utf8')));
   ws.fechar = (codigo = 1000, motivo = '') => {
     if (fechado) return;
     const c = Buffer.alloc(2); c.writeUInt16BE(codigo);
     try { socket.end(quadro(8, Buffer.concat([c, Buffer.from(String(motivo)).subarray(0, 120)]))); } catch { }
+    // o end() so fecha o envio: sem o destroy o outro lado continuaria mandando mensagens
+    setTimeout(() => socket.destroy(), 1000).unref();
     terminar();
+  };
+  socket.on('drain', () => ws.emit('drain'));
+  // muita coisa esperando para sair (comando com saida enorme): quem envia deve pausar ate o 'drain'
+  ws.cheio = () => !fechado && socket.writableLength > 1024 * 1024;
+  // pausa os fluxos enquanto o navegador nao consome o que ja foi mandado
+  ws.segurar = (...fluxos) => {
+    if (!ws.cheio() || ws.segurando) return;
+    ws.segurando = true;
+    fluxos.forEach(f => f.pause());
+    ws.once('drain', () => { ws.segurando = false; fluxos.forEach(f => { try { f.resume(); } catch { } }); });
   };
 
   socket.on('data', d => {
+    if (fechado) return;   // ja fechado (senha errada, sessao encerrada...): ignora o que ainda chegar
     buf = buf.length ? Buffer.concat([buf, d]) : d;
-    while (buf.length >= 2) {
+    while (buf.length >= 2 && !fechado) {
       const fin = buf[0] & 0x80, op = buf[0] & 0x0f, mascarado = buf[1] & 0x80;
       let n = buf[1] & 0x7f, pos = 2;
       if (n === 126) { if (buf.length < 4) return; n = buf.readUInt16BE(2); pos = 4; }

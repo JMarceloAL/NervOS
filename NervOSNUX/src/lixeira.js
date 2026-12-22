@@ -1,7 +1,7 @@
 // Lixeira: apagar pelo painel move o item para a pasta oculta .nervos-lixeira na raiz do MESMO disco
 // (mover dentro do disco e instantaneo, ate para pastas enormes). O indice fica em lixeira.json.
 // Itens com mais de N dias (padrao 30, ajustavel na propria tela) sao apagados de vez sozinhos.
-const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const fs = require('fs'), fsp = fs.promises, path = require('path'), crypto = require('crypto');
 const { execFile } = require('child_process');
 const config = require('./config');
 const { criarStore } = require('./store');
@@ -71,36 +71,46 @@ const restaurar = (id, user) => {
   return i;
 };
 
-const apagarItem = i => {
-  fs.rmSync(i.caminho, { recursive: true, force: true });
+// assincrono: apagar uma pasta enorme nao trava o painel (o Node atende tudo numa linha so)
+const apagarItem = async i => {
+  await fsp.rm(i.caminho, { recursive: true, force: true });
   limparPastaId(i);
-  tirarDoIndice(i.id);
 };
-const apagarDeVez = (id, user) => {
+const tirarVarios = ids => { if (ids.length) { const s = new Set(ids); store.atualizar(l => { for (let k = l.length - 1; k >= 0; k--) if (s.has(l[k].id)) l.splice(k, 1); }); } };
+const apagarDeVez = async (id, user) => {
   const i = buscar(id, user);
-  try { apagarItem(i); } catch (e) { throw erro(409, `Não foi possível apagar (${MOTIVOS[e.code] || e.message})`); }
+  try { await apagarItem(i); } catch (e) { throw erro(409, `Não foi possível apagar (${MOTIVOS[e.code] || e.message})`); }
+  tirarDoIndice(id);
   return i;
 };
 // esvazia so o que o usuario consegue ver; o que estiver em uso fica para a proxima
-const esvaziar = user => {
-  let n = 0, falhas = 0;
-  for (const i of ler().filter(x => podeVer(x, user))) { try { apagarItem(i); n++; } catch { falhas++; } }
-  return { apagados: n, falhas };
+const esvaziar = async user => {
+  let falhas = 0;
+  const saiu = [];
+  for (const i of ler().filter(x => podeVer(x, user))) { try { await apagarItem(i); saiu.push(i.id); } catch { falhas++; } }
+  tirarVarios(saiu);
+  return { apagados: saiu.length, falhas };
 };
 
 // limpeza automatica: itens vencidos e entradas cujo arquivo sumiu
-const limparVencidos = () => {
-  const d = dias(), agora = Date.now();
-  for (const i of ler()) {
-    if (!fs.existsSync(i.caminho)) { tirarDoIndice(i.id); continue; }
-    if (!d || agora - new Date(i.em).getTime() < d * 86400000) continue;
-    try { apagarItem(i); console.log(`[NervOS] lixeira: apagado de vez ${i.original} (mais de ${d} dias)`); }
-    catch (e) { console.error(`[NervOS] lixeira: não foi possível apagar ${i.caminho}: ${e.message}`); }
-  }
+let limpando = false;
+const limparVencidos = async () => {
+  if (limpando) return;
+  limpando = true;
+  const d = dias(), agora = Date.now(), saiu = [];
+  try {
+    for (const i of ler()) {
+      if (!fs.existsSync(i.caminho)) { saiu.push(i.id); continue; }
+      if (!d || agora - new Date(i.em).getTime() < d * 86400000) continue;
+      try { await apagarItem(i); saiu.push(i.id); console.log(`[NervOS] lixeira: apagado de vez ${i.original} (mais de ${d} dias)`); }
+      catch (e) { console.error(`[NervOS] lixeira: não foi possível apagar ${i.caminho}: ${e.message}`); }
+    }
+  } finally { tirarVarios(saiu); limpando = false; }
 };
 const iniciarLimpeza = () => {
-  setTimeout(limparVencidos, 60 * 1000).unref();
-  setInterval(limparVencidos, 3600 * 1000).unref();
+  const rodar = () => limparVencidos().catch(e => console.error('[NervOS] lixeira:', e.message));
+  setTimeout(rodar, 60 * 1000).unref();
+  setInterval(rodar, 3600 * 1000).unref();
 };
 
 module.exports = { mover, listar, restaurar, apagarDeVez, esvaziar, dias, definirDias, iniciarLimpeza };

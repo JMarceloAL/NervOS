@@ -142,8 +142,8 @@ const conectar = (c, url) => {
     vivos.add(p);
     const out = new StringDecoder('utf8'), err = new StringDecoder('utf8');
     const leitor = criarLeitor(saida, pasta => { if (pasta) cwdAtual = pasta; });
-    p.stdout.on('data', d => leitor.escrever(out.write(d)));
-    p.stderr.on('data', d => saidaErro(err.write(d)));
+    p.stdout.on('data', d => { leitor.escrever(out.write(d)); c.segurar(p.stdout, p.stderr); });   // saida enorme: espera o navegador
+    p.stderr.on('data', d => { saidaErro(err.write(d)); c.segurar(p.stdout, p.stderr); });
     p.stdin.on('error', () => { });
     p.on('error', e => { vivos.delete(p); if (proc === p) { proc = null; saidaErro(`\n[NervOS] não foi possível rodar o comando: ${e.message}\n`); prompt(); } });
     // 'close' = terminou e toda a saida ja chegou; um programa em segundo plano (&) segura a saida, entao nao espera mais que isso
@@ -159,8 +159,9 @@ const conectar = (c, url) => {
     let m;
     try { m = JSON.parse(txt); } catch { return; }
     if (m.t === 'senha' && !liberado) {
-      const u = auth.store.ler().usuarios.find(x => x.usuario === user.usuario);
-      if (u && auth.conferirSenha(String(m.d || ''), u.hash)) {
+      let ok;
+      try { ok = auth.confirmarSenha(user.usuario, String(m.d || '')); } catch (e) { return falhar(e.message); }   // conta bloqueada por erros seguidos
+      if (ok) {
         clearTimeout(prazo);
         liberado = true;
         atividades.registrar(user.usuario, 'sistema', `abriu o terminal do servidor (${shell.nome})`);

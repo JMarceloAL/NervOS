@@ -7,6 +7,7 @@ const { criarStore } = require('../store');
 const { docker } = require('../docker');
 const apps = require('../apps');
 const auth = require('../auth');
+const icones = require('../icones');
 const { rota, erro } = require('../util');
 
 const { exigir, podeApp } = auth;
@@ -45,15 +46,22 @@ router.get('/atalhos', exigir('atalhos.ver'), rota(async (req, res) => {
     const ls = (web ? web.split(',').map(w => { const [p, e] = w.split(':'); return { porta: Number(p), esquema: e === 'https' ? 'https' : 'http' }; })
       : portas.slice(0, 4).map(p => ({ porta: p, esquema: WEB_SEGURO.includes(p) ? 'https' : 'http' }))).filter(l => portaValida(l.porta));
     if (!ls.length) continue;   // sem porta: nao e um app para abrir no navegador
-    lista.push({ chave: 'c:' + nome, nome, tipo: 'container', ligado: c.State === 'running', links: ls });
+    lista.push({ chave: 'c:' + nome, nome, titulo: icones.titulo('container', nome), tipo: 'container', ligado: c.State === 'running', links: ls, icone: icones.de('container', nome, c.Image, c.Labels && c.Labels['painel.app']) });
   }
   for (const p of require('./projetos').listar()) {
     if (p.tipo !== 'local' || !portaValida(Number(p.porta)) || !podeApp(req.user, 'projeto', p.nome)) continue;   // projetos em Docker ja aparecem como container
-    lista.push({ chave: 'p:' + p.nome, nome: p.nome, tipo: 'projeto', ligado: apps.rodando(p.nome), links: [{ porta: Number(p.porta), esquema: 'http' }] });
+    lista.push({ chave: 'p:' + p.nome, nome: p.nome, titulo: icones.titulo('projeto', p.nome), tipo: 'projeto', ligado: apps.rodando(p.nome), icone: icones.de('projeto', p.nome), links: [{ porta: Number(p.porta), esquema: 'http' }] });
   }
   await Promise.all(lista.map(async a => { a.online = a.ligado && (await Promise.all(a.links.map(l => responde(l.porta)))).some(Boolean); }));
   const u = auth.store.ler().usuarios.find(x => x.usuario === req.user.usuario) || {};
-  res.json({ apps: lista.sort((a, b) => a.nome.localeCompare(b.nome)), links: lerLinks(), favoritos: u.favoritos || [], docker: dockerOk });
+  res.json({ apps: lista.sort((a, b) => (a.titulo || a.nome).localeCompare(b.titulo || b.nome)), links: lerLinks(), favoritos: u.favoritos || [], docker: dockerOk });
+}));
+
+// icone enviado na edicao de um app. O id muda junto com a imagem, entao o navegador pode guardar
+router.get('/icones/:id', exigir('atalhos.ver', 'containers.ver', 'projetos.ver'), rota((req, res) => {
+  const i = /^[0-9a-f]{32}$/.test(req.params.id) && icones.imagem(req.params.id);
+  if (!i || !i.apps.some(a => podeApp(req.user, a.tipo, a.nome))) throw erro(404, 'Ícone não encontrado');
+  res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=604800, immutable' }).send(i.png);
 }));
 
 // favoritos: ficam na conta (valem em qualquer aparelho)

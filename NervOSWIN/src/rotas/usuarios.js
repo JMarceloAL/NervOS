@@ -24,9 +24,23 @@ const garantirAdmin = d => {
 const soAdmin = (req, msg) => { if (!req.user.perfil || req.user.perfil.id !== ADMIN) throw erro(403, msg); };
 // permissoes extras liberadas direto no usuario (hoje so o terminal do Windows); so o Administrador concede
 const permissoesExtraValidas = (body) => [...new Set((Array.isArray(body.permissoesExtra) ? body.permissoesExtra : []).filter(p => IDS.has(p)))];
-// o terminal do Windows da controle total: so o Administrador coloca essa permissao num perfil ou da a alguem um perfil que a tem
-const temTerminal = p => !!p && p.permissoes.includes('sistema.terminal');
-const soAdminTerminal = (req, novo, antigo) => { if (temTerminal(novo) && !temTerminal(antigo)) soAdmin(req, 'Só um Administrador pode liberar o terminal do Windows'); };
+// permissoes perigosas dao controle amplo do servidor (rodar programas, montar pastas em containers, terminal,
+// gerenciar usuarios...): so o Administrador as coloca num perfil, edita um perfil que as tem ou da a alguem um
+// perfil com alguma que a pessoa ainda nao tinha. Senao quem gerencia usuarios se daria qualquer poder.
+const PERIGOSAS = new Map(auth.PERMISSOES.filter(p => p.perigosa).map(p => [p.id, p.nome]));
+const perigosasDe = p => ((p && p.permissoes) || []).filter(x => PERIGOSAS.has(x));
+const listaPerigosas = ids => ids.slice(0, 3).map(x => `"${PERIGOSAS.get(x)}"`).join(', ') + (ids.length > 3 ? ` e mais ${ids.length - 3}` : '');
+const soAdminPerigosas = (req, novo, antigo) => {
+  const antes = new Set(perigosasDe(antigo)), novas = perigosasDe(novo).filter(x => !antes.has(x));
+  if (novas.length) soAdmin(req, `Só um Administrador pode liberar permissões perigosas: ${listaPerigosas(novas)}`);
+};
+// perfil com permissoes perigosas (antes ou depois da edicao): so o Administrador edita (nem tirar acesso a pastas
+// de quem pode rodar programas faria sentido sem ele, e isso impede alguem de ampliar o proprio perfil)
+const soAdminPerfilPerigoso = (req, novo, antigo) => {
+  if (perigosasDe(novo).length || perigosasDe(antigo).length) soAdmin(req, 'Só um Administrador pode criar ou editar perfis com permissões perigosas');
+};
+// permissoes perigosas de um usuario (perfil + extras): trocar a senha dele daria essas permissoes a quem trocou
+const perigosasDoUsuario = (d, u) => [...new Set([...perigosasDe(d.perfis.find(p => p.id === u.perfil)), ...(u.permissoesExtra || []).filter(x => PERIGOSAS.has(x))])];
 const validarPerfilDados = (body) => {
   const nome = String(body.nome || '').trim();
   if (nome.length < 2 || nome.length > 40) throw erro(400, 'Nome do perfil: de 2 a 40 caracteres');
@@ -68,16 +82,18 @@ router.post('/logout', (req, res) => { auth.logout(req.user.token); atividades.r
 
 router.get('/me', (req, res) => res.json({
   usuario: req.user.usuario, perfil: req.user.perfil, permissoes: [...req.user.permissoes],
-  trocarSenha: req.user.trocarSenha, todosApps: !req.user.apps
+  trocarSenha: req.user.trocarSenha, todosApps: !req.user.apps,
+  pastas: req.user.permissoes.has('arquivos.ver') ? req.user.pastas : []   // discos e pastas que abrem na aba Arquivos
 }));
 
 router.post('/me/senha', rota((req, res) => {
   const { atual, nova } = req.body;
   auth.validarSenha(nova);
   if (atual === nova) throw erro(400, 'A nova senha precisa ser diferente da atual');
+  if (!auth.confirmarSenha(req.user.usuario, atual)) throw erro(400, 'Senha atual incorreta');   // erros seguidos bloqueiam a conta
   store.atualizar(d => {
     const u = d.usuarios.find(x => x.usuario === req.user.usuario);
-    if (!u || !auth.conferirSenha(atual, u.hash)) throw erro(400, 'Senha atual incorreta');
+    if (!u) throw erro(404, 'Usuário não encontrado');
     u.hash = auth.hashSenha(nova);
     delete u.trocarSenha;
   });
@@ -123,7 +139,7 @@ router.post('/perfis', rota((req, res) => {
   const dados = validarPerfilDados(req.body);
   const id = slug(dados.nome);
   if (!id) throw erro(400, 'Nome do perfil inválido');
-  soAdminTerminal(req, dados);
+  soAdminPerfilPerigoso(req, dados);
   const perfil = store.atualizar(d => {
     if (d.perfis.some(p => p.id === id)) throw erro(409, 'Já existe um perfil com esse nome');
     const p = { id, ...dados };
@@ -140,7 +156,7 @@ router.put('/perfis/:id', rota((req, res) => {
     const p = d.perfis.find(x => x.id === req.params.id);
     if (!p) throw erro(404, 'Perfil não encontrado');
     if (p.sistema) throw erro(403, 'O perfil Administrador é fixo e sempre tem todas as permissões');
-    soAdminTerminal(req, dados, p);
+    soAdminPerfilPerigoso(req, dados, p);
     return Object.assign(p, dados);   // o id continua o mesmo, entao os usuarios seguem ligados
   });
   req.atividade('usuarios', `editou o perfil ${perfil.nome}`);
@@ -174,7 +190,7 @@ router.post('/usuarios', rota((req, res) => {
     if (d.usuarios.some(u => u.usuario === usuario)) throw erro(409, 'Esse usuário já existe');
     const doPerfil = d.perfis.find(p => p.id === req.body.perfil);
     if (!doPerfil) throw erro(400, 'Escolha um perfil válido');
-    soAdminTerminal(req, doPerfil);
+    soAdminPerigosas(req, doPerfil);
     const u = { usuario, perfil: req.body.perfil, hash: auth.hashSenha(req.body.senha), ativo: req.body.ativo !== false, criadoEm: new Date().toISOString() };
     if (req.body.trocarSenha !== false) u.trocarSenha = true;   // a senha foi escolhida por outra pessoa: troca no 1o acesso
     if (extra.length) u.permissoesExtra = extra;
@@ -217,10 +233,11 @@ router.put('/usuarios/:usuario', rota((req, res) => {
     if (!u) throw erro(404, 'Usuário não encontrado');
     if (u.perfil === ADMIN) soAdmin(req, 'Só um Administrador pode alterar a conta de um administrador');
     if (perfil === ADMIN) soAdmin(req, 'Só um Administrador pode dar o perfil Administrador');
+    if (senha && !eu && perigosasDoUsuario(d, u).length) soAdmin(req, 'Só um Administrador pode trocar a senha de quem tem permissões perigosas');
     if (perfil !== undefined) {
       const doPerfil = d.perfis.find(p => p.id === perfil);
       if (!doPerfil) throw erro(400, 'Escolha um perfil válido');
-      soAdminTerminal(req, doPerfil, d.perfis.find(p => p.id === u.perfil));
+      soAdminPerigosas(req, doPerfil, d.perfis.find(p => p.id === u.perfil));
       u.perfil = perfil;
     }
     if (ativo !== undefined) {

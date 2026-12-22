@@ -80,7 +80,8 @@ const trocar = async (nome, info, { config, hostConfig, networking, redes, redeE
   const c = docker.getContainer(info.Id);   // pelo id: depois de renomear, o nome passa a ser do container novo
   const estavaRodando = info.State.Running;
   if (estavaRodando) await c.stop().catch(e => { if (e.statusCode !== 304) throw e; });
-  await c.rename({ name: `${nome}-antigo-${Date.now()}` });
+  try { await c.rename({ name: `${nome}-antigo-${Date.now()}` }); }
+  catch (e) { if (estavaRodando) await c.start().catch(() => { }); throw e; }   // nada mudou: so volta a ligar
   let novo;
   try {
     novo = await docker.createContainer({ ...config, name: nome, HostConfig: hostConfig, NetworkingConfig: networking });

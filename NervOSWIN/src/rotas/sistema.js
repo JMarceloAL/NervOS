@@ -75,6 +75,7 @@ const ARQUIVOS = {
   'lojas.json': { arq: config.ARQ_LOJAS, tipo: 'lista' },
   'tarefas.json': { arq: config.ARQ_TAREFAS, tipo: 'lista' },
   'atalhos.json': { arq: config.ARQ_ATALHOS, tipo: 'lista' },
+  'icones.json': { arq: config.ARQ_ICONES, tipo: 'objeto' },
   'nervos.json': { arq: config.ARQ_AJUSTES, tipo: 'objeto' },
   'estado-containers.json': { arq: config.ARQ_ESTADOS, tipo: 'objeto' },
   'instalados.json': { arq: config.ARQ_INSTALADOS, tipo: 'objeto' }   // memoria dos containers (reinstalar depois de formatar)

@@ -10,6 +10,7 @@ const atualizacoes = require('../atualizacoes');
 const atividades = require('../atividades');
 const eventos = require('../eventos');
 const memoria = require('../memoria');
+const icones = require('../icones');
 const { rota, erro } = require('../util');
 
 const dk = fn => rota(async (req, res) => { try { await fn(req, res); } catch (e) { throw traduzirErro(e); } });
@@ -31,6 +32,8 @@ router.get('/containers', exigir('containers.ver'), dk(async (req, res) => {
     portas: [...new Set(c.Ports.filter(p => p.PublicPort && p.Type === 'tcp').map(p => p.PublicPort))].sort((x, y) => x - y).slice(0, 6),
     web: c.Labels['painel.web'] || '', projeto: c.Labels['painel.projeto'] === '1',
     grupo: c.Labels['com.docker.compose.project'] || '', servico: c.Labels['com.docker.compose.service'] || '',   // docker-compose: varios containers, um app
+    titulo: icones.titulo('container', c.Names[0].slice(1)), tituloGrupo: icones.titulo('grupo', c.Labels['com.docker.compose.project'] || ''),   // nomes exibidos nos cards
+    icone: icones.de('container', c.Names[0].slice(1), c.Image, c.Labels['painel.app']), iconeProprio: !!icones.escolhido('container', c.Names[0].slice(1)),
     atualizacao: atualizacoes.disponivel(c.Image), atualizavel: atualizacoes.atualizavel(c.Image)
   })).filter(c => podeApp(req.user, 'container', c.nome)));   // perfis com apps escolhidos so veem esses
 }));
@@ -65,7 +68,31 @@ router.get('/atualizacoes/:job', exigir('containers.ver'), (req, res) => {
 // ---- editar: portas, variaveis e pastas (recria o container com a configuracao nova) ----
 router.get('/containers/:id/config', exigir('containers.editar'), dk(async (req, res) => {
   const { nome } = await conferir(req, req.params.id);
-  res.json(await edicao.ler(nome));
+  const c = await edicao.ler(nome);
+  res.json({ ...c, titulo: icones.titulo('container', nome), icone: icones.escolhido('container', nome), iconeLoja: icones.daLoja(c.imagem, c.app) });
+}));
+// trocar o icone nao mexe no container (nao recria nem reinicia)
+router.put('/containers/:id/icone', exigir('containers.editar'), dk(async (req, res) => {
+  const { nome } = await conferir(req, req.params.id);
+  icones.definir('container', nome, req.body);
+  req.atividade('containers', `trocou o ícone do container ${nome}`);
+  res.json({ ok: true });
+}));
+// nome exibido no card: tambem nao mexe no container (o nome dele no Docker continua o mesmo)
+router.put('/containers/:id/nome', exigir('containers.editar'), dk(async (req, res) => {
+  const { nome } = await conferir(req, req.params.id);
+  const titulo = icones.definirTitulo('container', nome, (req.body || {}).titulo);
+  req.atividade('containers', titulo ? `mudou o nome no card do container ${nome} para "${titulo}"` : `voltou o card do container ${nome} ao nome original`);
+  res.json({ ok: true, titulo });
+}));
+// app do docker-compose: o card e do grupo inteiro
+router.put('/containers-grupos/:grupo/nome', exigir('containers.editar'), dk(async (req, res) => {
+  const grupo = req.params.grupo, membros = (await docker.listContainers({ all: true })).filter(c => projetoDe(c) === grupo);
+  if (!membros.length) throw erro(404, 'App não encontrado');
+  if (!membros.every(c => podeApp(req.user, 'container', nomeDe(c)))) throw erro(403, 'Seu perfil não tem acesso a todos os containers deste app');
+  const titulo = icones.definirTitulo('grupo', grupo, (req.body || {}).titulo);
+  req.atividade('containers', titulo ? `mudou o nome no card do app ${grupo} para "${titulo}"` : `voltou o card do app ${grupo} ao nome original`);
+  res.json({ ok: true, titulo });
 }));
 router.put('/containers/:id/config', exigir('containers.editar'), dk(async (req, res) => {
   const { nome } = await conferir(req, req.params.id);
@@ -117,7 +144,7 @@ const planoDesinstalar = async (req, id) => {
     mantidas: [...new Set(doApp.filter(c => usadas.img.has(c.ImageID)).map(c => c.Image))]   // imagens que outro container usa
   };
 };
-const resumoPlano = p => ({ app: p.app, grupo: p.grupo, containers: p.containers, imagens: p.imagens.map(i => i.nome), volumes: p.volumes, redes: p.redes.map(r => r.nome), pastas: p.pastas, mantidas: p.mantidas });
+const resumoPlano = p => ({ app: p.app, titulo: icones.titulo(p.grupo ? 'grupo' : 'container', p.app), grupo: p.grupo, containers: p.containers, imagens: p.imagens.map(i => i.nome), volumes: p.volumes, redes: p.redes.map(r => r.nome), pastas: p.pastas, mantidas: p.mantidas });
 
 // o que sera apagado (a tela mostra antes de confirmar)
 router.get('/containers/:id/desinstalar', exigir('containers.desinstalar'), dk(async (req, res) => res.json(resumoPlano(await planoDesinstalar(req, req.params.id)))));
@@ -152,6 +179,8 @@ router.post('/containers/:id/desinstalar', exigir('containers.desinstalar'), dk(
   finally { desinstalando.delete(p.app); }
 
   // o que o NervOS guardava do app (so do que saiu de verdade)
+  icones.esquecer('container', saiu);
+  if (p.grupo && saiu.length === p.containers.length) icones.esquecer('grupo', p.grupo);
   memoria.esquecer(saiu);   // desinstalado de proposito: nao aparece na Loja para reinstalar
   const tarefas = require('../tarefas').esquecerApp(saiu, feito.volumes);
   for (const n of p.projetos.filter(n => saiu.includes(n))) require('./projetos').esquecerDocker(n);
@@ -177,7 +206,7 @@ const acaoContainer = async (nome, acao) => {
   try { await a.fn(docker.getContainer(nome)); }
   catch (e) { if (e.statusCode !== 304) throw traduzirErro(e); }   // 304 = ja estava no estado pedido
   estados.definir(nome, a.estado);   // lembrado para quando o servidor religar
-  if (acao === 'remove') memoria.esquecer(nome);   // removido de proposito: nao aparece na Loja para reinstalar
+  if (acao === 'remove') { memoria.esquecer(nome); icones.esquecer('container', nome); }   // removido de proposito: nao aparece na Loja para reinstalar
 };
 router.post('/containers/:id/:acao', dk(async (req, res) => {
   const a = ACOES[req.params.acao];

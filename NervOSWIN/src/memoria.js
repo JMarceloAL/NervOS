@@ -36,18 +36,26 @@ const entrada = async (info, anterior) => {
 };
 
 // ---- atualiza a memoria com os containers que existem agora (nunca apaga quem sumiu) ----
+// assinatura de cada container na ultima vez: sem mudanca, nao inspeciona de novo (eram 2 consultas ao Docker
+// por container a cada minuto). A configuracao so muda recriando (id novo); estado, imagem e redes mudam sem recriar
+const vistos = new Map();   // nome -> assinatura
+const assinatura = (c, lembrado) => [c.Id, c.State, c.ImageID, Object.keys((c.NetworkSettings && c.NetworkSettings.Networks) || {}).sort().join(','), lembrado || ''].join('|');
 let rodando = null;
 const lembrar = () => rodando || (rodando = (async () => {
   try {
     const lista = await docker.listContainers({ all: true });   // Docker fechado: lanca e nao mexe em nada
-    const atual = ler(), novo = { ...atual };
+    const atual = ler(), novo = { ...atual }, lembrados = estados.ler();
+    for (const n of vistos.keys()) if (!lista.some(c => c.Names[0].slice(1) === n)) vistos.delete(n);
     for (const c of lista) {
       const nome = c.Names[0].slice(1);
       if (ignorar(nome, c.Labels || {})) continue;
+      const a = assinatura(c, lembrados[nome]);
+      if (atual[nome] && !atual[nome].esquecido && vistos.get(nome) === a) continue;
       try {
         const e = await entrada(await docker.getContainer(c.Id).inspect(), atual[nome]);
         const { lembradoEm, ...antes } = atual[nome] || {};
         novo[nome] = JSON.stringify(antes) === JSON.stringify(e) ? atual[nome] : { ...e, lembradoEm: new Date().toISOString() };
+        vistos.set(nome, a);
       } catch { }   // container sumiu entre listar e inspecionar
     }
     if (JSON.stringify(novo) !== JSON.stringify(atual)) store.gravar(novo);

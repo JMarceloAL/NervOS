@@ -4,7 +4,7 @@ const config = require('./config');
 const { criarStore } = require('./store');
 
 const MAX = 5000;
-const store = criarStore(config.ARQ_ATIVIDADES, []);
+const store = criarStore(config.ARQ_ATIVIDADES, [], { compacto: true });   // ate 5000 linhas, regravado a cada atividade
 let lista;
 try { lista = store.ler(); } catch (e) { console.error('[NervOS]', e.message); lista = []; }
 
@@ -33,14 +33,31 @@ const middleware = (req, res, next) => {
   next();
 };
 
-const consultar = ({ q = '', usuario = '', tipo = '', pag = 1, por = 50 } = {}) => {
+// comandos digitados no terminal do Windows podem ter senhas: so quem tambem pode abrir o terminal ve o texto
+const TERMINAL = /^(terminal \([^)]*\)): [\s\S]*$/;
+const mascarar = a => a.tipo === 'sistema' && TERMINAL.test(a.texto) ? { ...a, texto: a.texto.replace(TERMINAL, '$1: (comando oculto)') } : a;
+// numeros do topo da aba: ultimas 24 h, quantas por tipo e por dia (14 dias, pelo relogio do servidor)
+const chaveDia = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const resumo = () => {
+  const desde = Date.now() - 864e5, dias = [], idx = new Map(), porTipo = {}, pessoas = new Set();
+  for (let i = 13; i >= 0; i--) { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() - i); idx.set(chaveDia(d), dias.length); dias.push({ dia: chaveDia(d), n: 0, falhas: 0 }); }
+  let h24 = 0, falhas24 = 0;
+  for (const a of lista) {
+    porTipo[a.tipo] = (porTipo[a.tipo] || 0) + 1;
+    const t = new Date(a.em), falhou = a.ok === false;
+    if (t.getTime() >= desde) { h24++; if (falhou) falhas24++; if (a.usuario !== 'sistema') pessoas.add(a.usuario); }
+    const i = idx.get(chaveDia(t)); if (i != null) { dias[i].n++; if (falhou) dias[i].falhas++; }
+  }
+  return { h24, falhas24, pessoas24: pessoas.size, porTipo, dias };
+};
+const consultar = ({ q = '', usuario = '', tipo = '', falhas = '', pag = 1, por = 50 } = {}, { ocultarTerminal = false } = {}) => {
   const termo = String(q).trim().toLowerCase();
-  const filt = lista.filter(a => (!usuario || a.usuario === usuario) && (!tipo || a.tipo === tipo)
+  const filt = (ocultarTerminal ? lista.map(mascarar) : lista).filter(a => (!usuario || a.usuario === usuario) && (!tipo || a.tipo === tipo) && (!falhas || a.ok === false)
     && (!termo || `${a.usuario} ${a.texto}`.toLowerCase().includes(termo))).reverse();   // mais recentes primeiro
   por = Math.min(200, Math.max(1, Number(por) || 50));
   const paginas = Math.max(1, Math.ceil(filt.length / por));
   pag = Math.min(paginas, Math.max(1, Number(pag) || 1));
-  return { total: filt.length, pagina: pag, paginas, itens: filt.slice((pag - 1) * por, pag * por), usuarios: [...new Set(lista.map(a => a.usuario))].sort() };
+  return { total: filt.length, pagina: pag, paginas, itens: filt.slice((pag - 1) * por, pag * por), usuarios: [...new Set(lista.map(a => a.usuario))].sort(), resumo: resumo() };
 };
 
 // apps instalados pela Loja que nao foram removidos/desinstalados pelo NervOS depois (em ordem do registro):

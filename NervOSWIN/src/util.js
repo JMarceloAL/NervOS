@@ -48,6 +48,9 @@ const seguro = (p, user) => {
   const r = path.resolve(String(p));
   if (r.indexOf(':', 2) >= 0) throw erro(400, 'Caminho inválido');   // fluxos alternativos do NTFS (arquivo::$DATA)
   if (!user.pastas.some(b => dentroDe(r, b))) throw erro(403, 'Pasta não liberada para o seu perfil');
+  // atalho/junction/link dentro de uma pasta liberada: o destino real tambem precisa estar numa pasta liberada
+  const rr = real(r);
+  if (rr !== r && !user.pastas.some(b => dentroDe(rr, b) || dentroDe(rr, real(b)))) throw erro(403, 'Esse caminho aponta para fora das pastas liberadas para o seu perfil');
   if (protegido(r, user)) throw erro(403, MSG_PROTEGIDA);
   if (naLixeira(r)) throw erro(403, 'A lixeira só pode ser aberta pelo botão Lixeira da aba Arquivos');
   return r;

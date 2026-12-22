@@ -55,8 +55,9 @@ A estrutura é a mesma; traga as mudanças com merge de três vias (`git merge-f
 - `src/config.js`: caminhos dos arquivos de dados e variáveis do `iniciar.bat` (`PORT`, `PASTAS`,
   `SESSAO_HORAS`, `PAINEL_USUARIO`/`PAINEL_SENHA`, `DOCKER_DESKTOP_EXE`). Ajustes da tela Sistema ficam em
   `nervos.json` e têm prioridade.
-- `src/store.js`: `criarStore(arquivo, padrao)` → `{ ler, gravar, atualizar, existe }`. É o "banco de dados":
-  grava em `.tmp` e renomeia (atômico). Todo dado persistente novo deve usar isso e ter seu caminho em `config.js`
+- `src/store.js`: `criarStore(arquivo, padrao, { compacto })` → `{ ler, gravar, atualizar, existe }`. É o "banco de
+  dados": grava em `.tmp` e renomeia (atômico); guarda uma cópia em memória conferida pela data/tamanho do arquivo e
+  cada `ler()` devolve uma cópia própria (pode chamar a cada requisição). Todo dado persistente novo deve usar isso e ter seu caminho em `config.js`
   e uma linha no `.gitignore`.
 - `src/util.js`: `erro(status, msg)`, `rota(fn)` (envolve handlers async e converte erros em `{ erro }`),
   `seguro(caminho, req.user)` e `dentroDe` (proteção contra path traversal), e `protegido`/`contemProtegida`/
@@ -69,7 +70,8 @@ A estrutura é a mesma; traga as mudanças com merge de três vias (`git merge-f
 - Demais módulos: `apps.js` (inicia/para Projetos, reinício automático, avisa mudanças e logs), `docker.js` (conexão
   e status do Docker Desktop, `traduzirErro`, `dockerPath`), `estados.js` (estado ligado/desligado lembrado dos
   containers), `atualizacoes.js` (atualizar e o `montarConfig`/`trocar` que recriam um container mantendo tudo, com
-  `comTrava`), `edicao.js` (editar portas/variáveis/pastas de um container: recria via `atualizacoes`), `loja.js` + `catalogo.js`, `historico.js`, `tarefas.js` (inclui tipos backup e
+  `comTrava`), `edicao.js` (editar portas/variáveis/pastas de um container: recria via `atualizacoes`), `loja.js` + `catalogo.js`, `historico.js`, `consumo.js` (CPU/memoria de cada app: graficos e
+  `/api/consumo`, a barra dos cards; medicao compartilhada, so com alguem olhando), `icones.js` (nome exibido no card (`titulo`, so visual) e icone dos apps: escolhido em `icones.json` > Loja; so PNG conferido ou link http(s), nunca SVG enviado), `tarefas.js` (inclui tipos backup e
   windows), `backup.js`, `lixeira.js`, `atividades.js`, `discos.js`, `memoria.js` (configuracao de cada container
   em `instalados.json`, a cada 1 min; nunca apaga quem sumiu, so Desinstalar/Remover/Esquecer; a Loja mostra os
   que faltam em "Instalados antes" e recria pela rota `/instalados-antes/:nome/reinstalar`), `sistema.js` (reiniciar/desligar/iniciar com o
@@ -103,6 +105,9 @@ router.post('/coisa/:id/acao', exigir('grupo.permissao'), rota(async (req, res) 
   passa por `semProtegida` (não pode conter a pasta do NervOS); listagens escondem itens `protegido` e a pasta
   `.nervos-lixeira` (`naLixeira`; `seguro` recusa caminhos dentro dela).
 - Só o perfil admin cria/edita/exclui administradores ou dá o perfil admin (`soAdmin` em `src/rotas/usuarios.js`).
+  Permissões `perigosa`: só o admin cria/edita perfis que as têm, dá a alguém uma que ele não tinha ou troca a senha
+  de quem tem (`soAdminPerigosas`/`soAdminPerfilPerigoso`). Senha pedida de novo usa `auth.confirmarSenha` (bloqueio por conta).
+- Nada de operação de disco longa síncrona em rota (apagar/listar pastas grandes, zip): use `fs.promises`.
 - Respeitar o filtro de apps do perfil com `podeApp` em listagens e ações de containers/projetos/tarefas.
 - Executar programas sempre com `execFile`/`spawn` e array de argumentos, nunca concatenando strings no shell.
   Usar `windowsHide: true`.
